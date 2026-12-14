@@ -1,9 +1,12 @@
 # 이 파일은 .github/workflows/build-apk.yml 의 사본입니다.
 # Pickle GitHub App에 Workflows 권한이 없어 워크플로우 경로로는 푸시할 수 없습니다.
-# GitHub 웹에서 .github/workflows/build-apk.yml 새 파일을 만들고 이 내용을 그대로 붙여넣으세요.
+# GitHub 웹에서 .github/workflows/build-apk.yml 을 열어 이 내용으로 바꿔 주세요.
 #
-# v2 수정: 러너에 sdkmanager가 PATH에 없어(exit 127) 실패 → android-actions/setup-android@v3로
-#         cmdline-tools를 설치한 뒤 sdkmanager를 실행하도록 바꿨습니다.
+# 변경 이력
+#  v1: sdkmanager가 PATH에 없어 실패
+#  v2: android-actions/setup-android@v3 → 이 액션이 없는 'tools' 패키지를 설치하려다 실패
+#  v3: 러너에 이미 있는 SDK(/usr/local/lib/android/sdk, cmdline-tools 16.0)를 찾아 쓰고,
+#      필요한 패키지만 설치. 별도 서드파티 액션 없음.
 
 name: Build APK
 
@@ -41,16 +44,22 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Set up Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install SDK packages for API 34
-        run: sdkmanager "platforms;android-34" "build-tools;34.0.0"
-
-      - name: Show SDK location
+      - name: Prepare Android SDK
         run: |
-          echo "ANDROID_HOME=$ANDROID_HOME"
-          echo "ANDROID_SDK_ROOT=$ANDROID_SDK_ROOT"
+          SDK_ROOT="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-/usr/local/lib/android/sdk}}"
+          echo "SDK_ROOT=$SDK_ROOT"
+          echo "ANDROID_HOME=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_ROOT" >> "$GITHUB_ENV"
+          echo "--- platforms before ---"
+          ls "$SDK_ROOT/platforms" 2>/dev/null || true
+          SDKMGR="$(find "$SDK_ROOT/cmdline-tools" -maxdepth 3 -type f -name sdkmanager 2>/dev/null | head -n 1)"
+          echo "SDKMGR=$SDKMGR"
+          if [ ! -f "$SDK_ROOT/platforms/android-34/android.jar" ] && [ -n "$SDKMGR" ]; then
+            yes | "$SDKMGR" --sdk_root="$SDK_ROOT" --licenses > /dev/null 2>&1 || true
+            "$SDKMGR" --sdk_root="$SDK_ROOT" "platforms;android-34" "build-tools;34.0.0" || true
+          fi
+          echo "--- platforms after ---"
+          ls "$SDK_ROOT/platforms" 2>/dev/null || true
 
       - name: Build debug APK
         run: gradle :app:assembleDebug --no-daemon --stacktrace
