@@ -1,0 +1,517 @@
+#!/usr/bin/env python3
+"""yt-auto-player 정적 검증 스크립트.
+
+빌드(Gradle) 없이 흔한 실수를 잡는다.
+  python3 scripts/verify.py
+"""
+
+from __future__ import annotations
+
+import re
+import sys
+import xml.etree.ElementTree as ET
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+APP = ROOT / "app"
+MAIN = APP / "src" / "main"
+JAVA_ROOT = MAIN / "java"
+RES = MAIN / "res"
+MANIFEST = MAIN / "AndroidManifest.xml"
+
+errors: list[str] = []
+warnings: list[str] = []
+
+
+def err(msg: str) -> None:
+    errors.append(msg)
+
+
+def warn(msg: str) -> None:
+    warnings.append(msg)
+
+
+# --------------------------------------------------------------------------- XML
+
+def all_xml_files() -> list[Path]:
+    return sorted(p for p in MAIN.rglob("*.xml") if p.is_file())
+
+
+def parse_xml(path: Path) -> ET.Element | None:
+    try:
+        return ET.parse(path).getroot()
+    except ET.ParseError as exc:
+        err(f"XML 파싱 실패: {path.relative_to(ROOT)} -> {exc}")
+        return None
+
+
+def check_xml_wellformed() -> dict[Path, ET.Element]:
+    trees: dict[Path, ET.Element] = {}
+    for path in all_xml_files():
+        root = parse_xml(path)
+        if root is not None:
+            trees[path] = root
+    return trees
+
+
+# ---------------------------------------------------------------------- resources
+
+def collect_resources(trees: dict[Path, ET.Element]) -> dict[str, set[str]]:
+    res: dict[str, set[str]] = {
+        "string": set(),
+        "color": set(),
+        "style": set(),
+        "dimen": set(),
+        "bool": set(),
+        "integer": set(),
+        "array": set(),
+        "layout": set(
+            p.stem for p in (RES / "layout").glob("*.xml")
+        ) if (RES / "layout").exists() else set(),
+        "drawable": set(),
+        "mipmap": set(),
+        "xml": set(),
+    }
+
+    if (RES / "drawable").exists():
+        for p in (RES / "drawable").iterdir():
+            if p.is_file():
+                res["drawable"].add(p.name.split(".")[0])
+
+    for d in RES.glob("mipmap*"):
+        for p in d.iterdir():
+            if p.is_file():
+                res["mipmap"].add(p.name.split(".")[0])
+
+    if (RES / "xml").exists():
+        for p in (RES / "xml").glob("*.xml"):
+            res["xml"].add(p.stem)
+
+    values_dir = RES / "values"
+    if values_dir.exists():
+        for path in sorted(values_dir.glob("*.xml")):
+            root = trees.get(path)
+            if root is None:
+                continue
+            for child in root:
+                if not isinstance(child.tag, str):
+                    continue
+                name = child.attrib.get("name")
+                if not name:
+                    continue
+                if child.tag in res:
+                    res[child.tag].add(name)
+                elif child.tag == "item" and child.attrib.get("type"):
+                    res.setdefault(child.attrib["type"], set()).add(name)
+
+    # res/color/*.xml 은 @color/<name> 으로 참조되는 상태 목록이다.
+    color_dir = RES / "color"
+    if color_dir.exists():
+        for p in color_dir.glob("*.xml"):
+            res["color"].add(p.stem)
+
+    return res
+
+
+REF_RE = re.compile(r"@(?!android:|id/|\+)([a-z]+)/([A-Za-z0-9_.]+)")
+
+
+def check_references(trees: dict[Path, ET.Element], res: dict[str, set[str]]) -> None:
+    for path, root in trees.items():
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(ROOT)
+        for typ, name in REF_RE.findall(text):
+            if typ in ("string", "color", "style", "dimen", "bool", "integer", "array",
+                       "layout", "drawable", "mipmap", "xml"):
+                if name not in res.get(typ, set()):
+                    err(f"정의되지 않은 리소스 참조: @{typ}/{name} ({rel})")
+            elif typ not in ("android",):
+                warn(f"확인하지 못한 참조 형식: @{typ}/{name} ({rel})")
+
+        # 매니페스트 안의 @xml/... 등은 위 루프가 처리한다.
+        if path == MANIFEST:
+            check_manifest_refs(root, res)
+
+
+def check_manifest_refs(root: ET.Element, res: dict[str, set[str]]) -> None:
+    for el in root.iter():
+        for attr, value in el.attrib.items():
+            m = re.fullmatch(r"@xml/([A-Za-z0-9_.]+)", value or "")
+            if m and m.group(1) not in res["xml"]:
+                err(f"매니페스트가 참조하는 xml 리소스 없음: {value}")
+
+
+def check_layout_ids(trees: dict[Path, ET.Element]) -> dict[str, dict[str, set[str]]]:
+    layout_ids: dict[str, dict[str, set[str]]] = {}
+    for path in sorted((RES / "layout").glob("*.xml")):
+        root = trees.get(path)
+        if root is None:
+            continue
+        ids: set[str] = set()
+        seen: dict[str, int] = {}
+        for el in root.iter():
+            raw = el.attrib.get("{http://schemas.android.com/apk/res/android}id", "")
+            if raw.startswith("@+id/"):
+                name = raw[len("@+id/"):]
+                ids.add(name)
+                seen[name] = seen.get(name, 0) + 1
+                if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]*", name):
+                    err(f"id 이름 규칙 위반: {name} ({path.name})")
+                if seen[name] > 1:
+                    err(f"한 레이아웃에 중복 id: {name} ({path.name})")
+            if raw and raw.startswith("@id/") and raw[len("@id/"):] not in ids:
+                warn(f"선언 전 참조 id: {raw} ({path.name})")
+        layout_ids[path.stem] = {"ids": ids}
+    return layout_ids
+
+
+# ------------------------------------------------------------------------ Kotlin
+
+KOTLIN_DIRS = [p for p in [JAVA_ROOT] if p.exists()]
+
+
+def kotlin_files() -> list[Path]:
+    out: list[Path] = []
+    for d in KOTLIN_DIRS:
+        out.extend(sorted(d.rglob("*.kt")))
+    return out
+
+
+def strip_kotlin(text: str) -> str:
+    """주석과 문자열/문자 리터럴을 지운다(괄호 균형 검사용)."""
+    out: list[str] = []
+    i = 0
+    n = len(text)
+    while i < n:
+        ch = text[i]
+        if text.startswith('"""', i):
+            i += 3
+            while i < n and not text.startswith('"""', i):
+                i += 1
+            i += 3
+            out.append('""')
+            continue
+        if ch == '"':
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == '"':
+                    i += 1
+                    break
+                i += 1
+            out.append('""')
+            continue
+        if ch == "'":
+            i += 1
+            while i < n:
+                if text[i] == "\\":
+                    i += 2
+                    continue
+                if text[i] == "'":
+                    i += 1
+                    break
+                i += 1
+            out.append("''")
+            continue
+        if text.startswith("//", i):
+            while i < n and text[i] != "\n":
+                i += 1
+            continue
+        if text.startswith("/*", i):
+            depth = 1
+            i += 2
+            while i < n and depth > 0:
+                if text.startswith("/*", i):
+                    depth += 1
+                    i += 2
+                elif text.startswith("*/", i):
+                    depth -= 1
+                    i += 2
+                else:
+                    i += 1
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def check_balance(path: Path, text: str) -> None:
+    stripped = strip_kotlin(text)
+    pairs = {")": "(", "]": "[", "}": "{"}
+    stack: list[tuple[str, int]] = []
+    line = 1
+    for ch in stripped:
+        if ch == "\n":
+            line += 1
+        elif ch in "([{":
+            stack.append((ch, line))
+        elif ch in ")]}":
+            if not stack:
+                err(f"괄호 짝이 맞지 않음: {path.name} {line}행 '{ch}'")
+                return
+            opener, open_line = stack.pop()
+            if opener != pairs[ch]:
+                err(
+                    f"괄호 짝이 맞지 않음: {path.name} {line}행 '{ch}' "
+                    f"(여는 괄호 '{opener}' {open_line}행)"
+                )
+                return
+    if stack:
+        opener, open_line = stack[-1]
+        err(f"닫히지 않은 '{opener}': {path.name} {open_line}행")
+
+
+R_REF_RE = re.compile(r"\bR\.(string|color|drawable|layout|id|style|xml|mipmap|dimen)\.([A-Za-z0-9_]+)")
+
+
+def check_kotlin(trees: dict[Path, ET.Element], res: dict[str, set[str]],
+                 layout_ids: dict[str, dict[str, set[str]]]) -> None:
+    files = kotlin_files()
+    if not files:
+        err("Kotlin 소스가 없습니다.")
+        return
+
+    for path in files:
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(ROOT)
+        check_balance(path, text)
+
+        pkg_match = re.search(r"^package\s+([A-Za-z0-9_.]+)\s*$", text, re.M)
+        if not pkg_match:
+            err(f"package 선언 없음: {rel}")
+            continue
+        pkg = pkg_match.group(1)
+        expected_dir = JAVA_ROOT / Path(*pkg.split("."))
+        if path.parent != expected_dir:
+            err(f"package와 폴더 경로 불일치: {rel} (package {pkg})")
+
+        decl = re.findall(r"^(?:private\s+|internal\s+|public\s+)?(?:class|object|interface)\s+([A-Za-z0-9_]+)", text, re.M)
+        if not decl:
+            err(f"클래스/오브젝트 선언 없음: {rel}")
+        elif path.stem not in decl:
+            warn(f"파일 이름과 선언 이름 불일치: {rel} {decl}")
+
+        for typ, name in R_REF_RE.findall(text):
+            if typ == "id":
+                continue
+            if name not in res.get(typ, set()):
+                err(f"정의되지 않은 리소스: R.{typ}.{name} ({rel})")
+
+        # setContentView 로 쓰는 레이아웃의 id만 검사한다.
+        target_layout = None
+        m = re.search(r"setContentView\(R\.layout\.([A-Za-z0-9_]+)\)", text)
+        if m:
+            target_layout = m.group(1)
+            if target_layout not in layout_ids:
+                err(f"레이아웃 없음: {target_layout} ({rel})")
+        if target_layout and target_layout in layout_ids:
+            known = layout_ids[target_layout]["ids"]
+            for rid in re.findall(r"R\.id\.([A-Za-z0-9_]+)", text):
+                if rid not in known:
+                    err(f"{target_layout}.xml 에 없는 id: R.id.{rid} ({rel})")
+        elif re.search(r"R\.id\.", text):
+            for rid in set(re.findall(r"R\.id\.([A-Za-z0-9_]+)", text)):
+                if not any(rid in info["ids"] for info in layout_ids.values()):
+                    err(f"어느 레이아웃에도 없는 id: R.id.{rid} ({rel})")
+
+        # import 한 심볼이 실제로 쓰였는지(오타/미사용 확인용 경고)
+        for imp in re.findall(r"^import\s+([A-Za-z0-9_.]+)\s*$", text, re.M):
+            symbol = imp.split(".")[-1]
+            body = text.replace(f"import {imp}", "")
+            if symbol not in body:
+                warn(f"사용되지 않는 import: {imp} ({rel})")
+
+
+def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
+    root = trees.get(MANIFEST)
+    if root is None:
+        err("AndroidManifest.xml 을 읽지 못했습니다.")
+        return
+    ns = "{http://schemas.android.com/apk/res/android}"
+    app = root.find("application")
+    if app is None:
+        err("매니페스트에 <application> 이 없습니다.")
+        return
+
+    pkg = root.attrib.get("package")
+    if pkg:
+        warn(f"매니페스트 package 속성은 AGP 8에서 namespace를 씁니다: {pkg}")
+
+    for tag in ("activity", "service", "receiver"):
+        for el in app.findall(tag):
+            name = el.attrib.get(ns + "name", "")
+            if not name.startswith("."):
+                warn(f"{tag} 이름이 '.'으로 시작하지 않음: {name}")
+                continue
+            rel_path = Path(*name[1:].split("."))
+            kt = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / rel_path.with_suffix(".kt")
+            if not kt.exists():
+                err(f"매니페스트 {tag} 클래스 파일 없음: {name} -> {kt.relative_to(ROOT)}")
+            if el.attrib.get(ns + "exported") is None:
+                err(f"{tag} {name}: exported 속성 필요(API 31+)")
+
+    checks = {
+        "com.google.android.gms.car.application": "@xml/automotive_app_desc",
+    }
+    metas = {m.attrib.get(ns + "name"): m.attrib.get(ns + "resource") for m in app.findall("meta-data")}
+    for key, expected in checks.items():
+        if metas.get(key) != expected:
+            err(f"application meta-data 누락/불일치: {key} -> {metas.get(key)}")
+
+    for svc in app.findall("service"):
+        if svc.attrib.get(ns + "name", "").endswith("YouTubeCarService"):
+            actions = [
+                a.attrib.get(ns + "name")
+                for f in svc.findall("intent-filter")
+                for a in f.findall("action")
+            ]
+            if "androidx.car.app.CarAppService" not in actions:
+                err("CarAppService 액션 누락")
+            cats = [
+                c.attrib.get(ns + "name")
+                for f in svc.findall("intent-filter")
+                for c in f.findall("category")
+            ]
+            if "androidx.car.app.category.IOT" not in cats:
+                err("CarAppService 카테고리 누락 (IOT)")
+            svc_meta = {m.attrib.get(ns + "name") for m in svc.findall("meta-data")}
+            if "androidx.car.app.minCarApiLevel" not in svc_meta:
+                warn("CarAppService에 minCarApiLevel 메타데이터가 없습니다.")
+
+
+# ------------------------------------------------------------------------ Gradle
+
+def check_gradle() -> None:
+    app_gradle = (APP / "build.gradle.kts").read_text(encoding="utf-8")
+    expected = {
+        "namespace": r'namespace\s*=\s*"([^"]+)"',
+        "compileSdk": r"compileSdk\s*=\s*(\d+)",
+        "minSdk": r"minSdk\s*=\s*(\d+)",
+        "targetSdk": r"targetSdk\s*=\s*(\d+)",
+        "applicationId": r'applicationId\s*=\s*"([^"]+)"',
+    }
+    values = {}
+    for key, pattern in expected.items():
+        m = re.search(pattern, app_gradle)
+        if not m:
+            err(f"app/build.gradle.kts 에 {key} 없음")
+        else:
+            values[key] = m.group(1)
+
+    if values.get("namespace") != "com.ksj.ytautoplayer":
+        err(f"namespace 값 확인: {values.get('namespace')}")
+    if values.get("applicationId") != "com.ksj.ytautoplayer":
+        err(f"applicationId 값 확인: {values.get('applicationId')}")
+    if values.get("compileSdk") != "34":
+        err(f"compileSdk 는 34 여야 함: {values.get('compileSdk')}")
+    if values.get("minSdk") != "26":
+        err(f"minSdk 는 26 이어야 함: {values.get('minSdk')}")
+    if values.get("targetSdk") != "34":
+        err(f"targetSdk 는 34 여야 함: {values.get('targetSdk')}")
+
+    for dep in [
+        "androidx.appcompat:appcompat",
+        "androidx.webkit:webkit",
+        "androidx.constraintlayout:constraintlayout",
+        "androidx.car.app:app",
+    ]:
+        if dep not in app_gradle:
+            err(f"의존성 누락: {dep}")
+
+    settings = (ROOT / "settings.gradle.kts").read_text(encoding="utf-8")
+    for needle in ["pluginManagement", "google()", "mavenCentral()", "include(\":app\")"]:
+        if needle not in settings:
+            err(f"settings.gradle.kts 에 {needle} 없음")
+
+    root_gradle = (ROOT / "build.gradle.kts").read_text(encoding="utf-8")
+    agp = re.search(r'id\("com\.android\.application"\)\s+version\s+"([^"]+)"', root_gradle)
+    kotlin = re.search(r'id\("org\.jetbrains\.kotlin\.android"\)\s+version\s+"([^"]+)"', root_gradle)
+    if not agp:
+        err("AGP 버전 선언 없음")
+    elif agp.group(1) != "8.5.2":
+        warn(f"AGP 버전 {agp.group(1)} (Gradle 8.7 호환은 8.5~8.6)")
+    if not kotlin:
+        err("Kotlin 플러그인 버전 선언 없음")
+
+
+# -------------------------------------------------------------------- workflow
+
+def check_workflow() -> None:
+    path = ROOT / ".github" / "workflows" / "build-apk.yml"
+    if not path.exists():
+        err("워크플로우 파일 없음")
+        return
+    text = path.read_text(encoding="utf-8")
+    try:
+        import yaml  # type: ignore
+
+        data = yaml.safe_load(text)
+    except Exception as exc:  # noqa: BLE001
+        err(f"워크플로우 YAML 파싱 실패: {exc}")
+        return
+
+    if not isinstance(data, dict):
+        err("워크플로우 YAML 구조가 사전이 아님")
+        return
+    if True not in data and "on" not in data:
+        err("워크플로우에 on 트리거가 없음")
+
+    jobs = data.get("jobs") or {}
+    steps = []
+    for job in jobs.values():
+        steps.extend(job.get("steps") or [])
+    uses = [str(s.get("uses", "")) for s in steps]
+    for needle in [
+        "actions/checkout@v4",
+        "actions/setup-java@v4",
+        "gradle/actions/setup-gradle@v4",
+        "actions/upload-artifact@v4",
+    ]:
+        if not any(u.startswith(needle) for u in uses):
+            err(f"워크플로우 스텝 누락: {needle}")
+
+    runs = " ".join(str(s.get("run", "")) for s in steps)
+    if "assembleDebug" not in runs:
+        err("워크플로우에 assembleDebug 실행이 없음")
+    if "gradle-version" not in text or "8.7" not in text:
+        err("워크플로우에 gradle-version 8.7 설정이 없음")
+    if "app/build/outputs/apk/debug/app-debug.apk" not in text:
+        err("워크플로우 artifact 경로 확인 필요")
+
+
+# ------------------------------------------------------------------------ main
+
+def main() -> int:
+    trees = check_xml_wellformed()
+    res = collect_resources(trees)
+    check_references(trees, res)
+    layout_ids = check_layout_ids(trees)
+    check_kotlin(trees, res, layout_ids)
+    check_manifest_classes(trees)
+    check_gradle()
+    check_workflow()
+
+    print("== 리소스 요약 ==")
+    for key in ("string", "color", "drawable", "layout", "style", "xml", "mipmap"):
+        print(f"  {key:9s}: {sorted(res.get(key, set()))}")
+
+    if warnings:
+        print("\n== 경고 ==")
+        for w in warnings:
+            print("  !", w)
+
+    if errors:
+        print("\n== 오류 ==")
+        for e in errors:
+            print("  x", e)
+        print(f"\n실패: 오류 {len(errors)}건, 경고 {len(warnings)}건")
+        return 1
+
+    print(f"\n통과: 오류 0건, 경고 {len(warnings)}건")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

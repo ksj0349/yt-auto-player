@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Android Auto가 읽는 기능 선언 파일.
+
+  - projection : 요구사항에 명시된 값. 차량 화면에 앱 화면을 직접 띄우는 예전 방식 선언.
+  - template   : Car App Library(YouTubeCarService)가 템플릿 UI를 그리는 데 필요하다.
+                 이 값이 없으면 Android Auto가 CarAppService를 찾지 못한다.
+-->
+<automotiveApp>
+    <uses name="projection" />
+    <uses name="template" />
+</automotiveApp>

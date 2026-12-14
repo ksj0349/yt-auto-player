@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">유튜브 카 플레이어</string>
+    <string name="player_title">유튜브</string>
+
+    <!-- 메인 화면 -->
+    <string name="main_title">유튜브를 차에서</string>
+    <string name="main_subtitle">m.youtube.com을 그대로 띄우는 웹뷰 플레이어입니다. 위쪽 컨트롤 바에서 뒤로·홈·새로고침·재생, 그리고 댓글과 라이브 채팅 패널을 바로 열 수 있습니다.</string>
+    <string name="main_open_player">유튜브 열기</string>
+    <string name="main_open_home">홈에서 시작</string>
+    <string name="main_car_guide">Android Auto 연결 안내</string>
+    <string name="main_guide_title">사용 팁</string>
+    <string name="main_guide_body">· 영상을 길게 눌러 화면을 크게 하면 컨트롤 바가 그대로 남습니다.\n· 댓글 버튼은 보고 있는 영상의 댓글 패널을, 채팅 버튼은 라이브 채팅 패널을 엽니다.\n· 패널은 오른쪽에서 미끄러져 나오고, 닫기 버튼이나 뒤로 가기로 닫힙니다.\n· 구글 로그인이 막히거나 영상이 재생되지 않으면 우측 상단 ⋮ 에서 데스크톱 모드로 바꿔 보세요.\n· 유료(프리미엄) 전용 화질은 웹뷰에서 재생되지 않을 수 있습니다.</string>
+
+    <!-- 플레이어 화면 -->
+    <string name="url_label_home">m.youtube.com</string>
+    <string name="url_label_video">영상 %1$s</string>
+    <string name="panel_comments_title">댓글</string>
+    <string name="panel_chat_title">라이브 채팅</string>
+
+    <!-- 더보기 메뉴 -->
+    <string name="menu_title">더보기</string>
+    <string name="menu_toggle_desktop">데스크톱 모드로 보기</string>
+    <string name="menu_toggle_mobile">모바일 모드로 보기</string>
+    <string name="menu_scroll_comments">이 페이지에서 댓글로 이동</string>
+    <string name="menu_open_browser">브라우저에서 열기</string>
+
+    <!-- 안내 메시지 -->
+    <string name="toast_open_video_first">영상 페이지에서 사용할 수 있습니다.</string>
+    <string name="toast_comments_not_found">이 페이지에서 댓글 영역을 찾지 못했습니다.</string>
+    <string name="toast_no_video">재생 중인 영상이 없습니다.</string>
+    <string name="toast_panel_failed">패널을 불러오지 못했습니다.</string>
+    <string name="toast_page_failed">페이지를 불러오지 못했습니다. 연결을 확인해 주세요.</string>
+    <string name="toast_desktop_mode">데스크톱 모드로 전환했습니다.</string>
+    <string name="toast_mobile_mode">모바일 모드로 전환했습니다.</string>
+    <string name="toast_browser_failed">브라우저를 열 수 없습니다.</string>
+
+    <!-- 접근성 설명 -->
+    <string name="cd_back">뒤로</string>
+    <string name="cd_home">홈</string>
+    <string name="cd_reload">새로고침</string>
+    <string name="cd_play_pause">재생 또는 일시정지</string>
+    <string name="cd_comments">댓글 패널</string>
+    <string name="cd_chat">라이브 채팅 패널</string>
+    <string name="cd_more">더보기</string>
+    <string name="cd_close_panel">패널 닫기</string>
+
+    <!-- 차량 화면 -->
+    <string name="car_screen_title">유튜브 플레이어</string>
+    <string name="car_row_title">재생은 폰에서 시작</string>
+    <string name="car_row_text">차량 화면에서는 영상이 재생되지 않습니다. 폰에서 영상을 고르면 이 화면의 버튼으로 재생·홈·새로고침을 제어할 수 있습니다.</string>
+    <string name="car_row_chat">댓글과 라이브 채팅</string>
+    <string name="car_row_chat_text">두 패널은 폰 화면에서 열립니다. 아래 플레이어 열기 버튼으로 폰에 플레이어를 띄우세요.</string>
+    <string name="car_action_open">플레이어 열기</string>
+    <string name="car_action_home">홈</string>
+    <string name="car_toast_open">폰에서 플레이어를 엽니다.</string>
+    <string name="car_toast_home">홈으로 이동했습니다.</string>
+    <string name="car_guide_title">Android Auto 안내</string>
+    <string name="car_guide_message">1. 폰에 APK를 설치하고 앱을 한 번 실행합니다.\n2. Android Auto 설정에서 개발자 모드를 켭니다. (설정 → 앱 → Android Auto → 고급 → 앱 내 추가 설정 → 정보 → 버전을 10번 누름)\n3. 개발자 설정에서 ‘알 수 없는 출처’를 허용합니다.\n4. 차량에 연결한 뒤 런처에서 앱을 찾습니다.\n\n참고: 서드파티 영상 앱은 기기와 Android Auto 버전 정책에 따라 런처에 보이지 않거나, 별도의 프로젝션 인스톨러가 필요할 수 있습니다. 영상 재생은 Android Auto가 공식 지원하지 않아 주차 상태에서만, 그리고 기기 정책에 따라 동작이 달라질 수 있습니다.</string>
+    <string name="car_guide_close">확인</string>
+</resources>

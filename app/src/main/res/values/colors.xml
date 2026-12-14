@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="brand_red">#FF2D55</color>
+    <color name="brand_red_dark">#C4123A</color>
+    <color name="surface_dark">#0F0F10</color>
+    <color name="surface_elevated">#1A1A1D</color>
+    <color name="surface_chip">#26262B</color>
+    <color name="text_primary">#F6F6F8</color>
+    <color name="text_secondary">#A5A5AE</color>
+    <color name="divider">#2C2C32</color>
+    <color name="ic_launcher_background">#0F0F10</color>
+</resources>
