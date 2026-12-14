@@ -1,5 +1,7 @@
 # 📱 유튜브 카 플레이어 (yt-auto-player)
 
+![Build APK](https://github.com/ksj0349/yt-auto-player/actions/workflows/build-apk.yml/badge.svg)
+
 `m.youtube.com`을 그대로 띄우는 안드로이드 웹뷰 플레이어입니다. 폰에서 유튜브를 보면서
 댓글과 라이브 채팅을 오른쪽 패널로 함께 볼 수 있고, Android Auto용 Car App Service도
 포함되어 있습니다.
@@ -50,6 +52,9 @@ yt-auto-player/
 
 - 패키지: `com.ksj.ytautoplayer` · `compileSdk 34` · `minSdk 26` · `targetSdk 34`
 - AGP 8.5.2 / Gradle 8.7 / JDK 17 / Kotlin 1.9.22
+- `settings.gradle.kts`에는 Maven Central 미러(`https://maven-central.storage-download.googleapis.com/maven2/`)를
+  함께 등록했습니다. CI 환경에 따라 `repo.maven.apache.org` 접근이 404로 막히는 경우가 있어
+  같은 아티팩트를 미러에서 받도록 한 것입니다.
 
 ## APK 받기 (GitHub Actions)
 
@@ -62,9 +67,13 @@ yt-auto-player/
 
 수동 실행은 Actions 탭 → **Build APK** → **Run workflow**로도 됩니다.
 
+빌드가 성공한 실행 예: https://github.com/ksj0349/yt-auto-player/actions/runs/49208307685
+(2026-12-14, `completed` / `success`, 아티팩트 `yt-auto-player-debug-apk` 약 4.8MB, 내부 `app-debug.apk` 약 5.1MB)
+
 로컬 환경에는 gradle이 없어도 되고, 저장소에는 gradle wrapper jar를 넣지 않았습니다.
 워크플로우가 `gradle/actions/setup-gradle@v4`로 Gradle 8.7을 내려받아 `gradle :app:assembleDebug`를
-실행합니다.
+실행합니다. Android SDK는 러너에 이미 설치된 것(`/usr/local/lib/android/sdk`)을 찾아 쓰고,
+`platforms;android-34`가 없을 때만 `sdkmanager`로 설치합니다.
 
 ## 로컬에서 빌드하기
 
