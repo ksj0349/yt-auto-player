@@ -14,6 +14,7 @@ import android.os.Message
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.webkit.CookieManager
 import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
@@ -73,6 +74,8 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
     private var videoId: String? = null
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var mobileUa: String? = null
+    private var desktopUa: String? = null
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -80,6 +83,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         setContentView(R.layout.activity_player)
 
         bindViews()
+        setupCookies()
         setupControls()
         setupPanel()
         setupWebView()
@@ -101,6 +105,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
     override fun onPause() {
         webView.onPause()
         webView.pauseTimers()
+        flushCookies()
         super.onPause()
     }
 
@@ -113,6 +118,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         if (PlayerBus.listener === this) {
             PlayerBus.listener = null
         }
+        flushCookies()
         super.onStop()
     }
 
@@ -139,15 +145,19 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         if (PlayerBus.listener === this) {
             PlayerBus.listener = null
         }
+        // 웹뷰를 없애기 전에 쿠키를 디스크로 내려 로그인 세션을 남긴다.
+        // about:blank 를 끼워 넣으면 그 로드가 끝나기 전에 destroy()가 걸려
+        // 기록 중이던 쿠키가 버려질 수 있어 바로 정리한다.
+        flushCookies()
+
         panelWebView.stopLoading()
-        panelWebView.loadUrl("about:blank")
-        panelWebView.removeAllViews()
         panelWebView.destroy()
 
         webView.stopLoading()
-        webView.loadUrl("about:blank")
-        webView.removeAllViews()
         webView.destroy()
+
+        // destroy() 사이에 갱신된 쿠키까지 남기고 끝낸다.
+        flushCookies()
         super.onDestroy()
     }
 
@@ -171,6 +181,67 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         chatButton = findViewById(R.id.chatButton)
         moreButton = findViewById(R.id.moreButton)
         closePanelButton = findViewById(R.id.closePanelButton)
+    }
+
+    /**
+     * 쿠키 저장소를 "로그인 유지"에 맞게 설정한다.
+     *
+     * 웹뷰는 API 21부터 서드파티 쿠키를 기본으로 막는다. 구글 로그인은
+     * accounts.google.com 과 youtube.com 이 서로의 쿠키를 확인해야 성립하므로,
+     * 이 설정이 없으면 로그인을 마쳐도 앱을 다시 열었을 때 로그아웃 상태로 보인다.
+     */
+    private fun setupCookies() {
+        val cookieManager = CookieManager.getInstance()
+        cookieManager.setAcceptCookie(true)
+        cookieManager.setAcceptThirdPartyCookies(webView, true)
+        cookieManager.setAcceptThirdPartyCookies(panelWebView, true)
+    }
+
+    /**
+     * 메모리에만 있는 쿠키를 디스크로 내린다.
+     *
+     * 웹뷰는 쿠키를 백그라운드에서 늦게 기록한다. 앱을 닫거나 프로세스가 정리되기 전에
+     * flush()를 불러 주지 않으면 방금 받은 로그인 세션이 사라질 수 있다.
+     */
+    private fun flushCookies() {
+        try {
+            CookieManager.getInstance().flush()
+        } catch (e: IllegalStateException) {
+            // 쿠키 저장소가 아직 준비되지 않은 경우. 다음 시점에 다시 시도한다.
+        }
+    }
+
+    /**
+     * 실제 웹뷰(Chrome) 버전을 그대로 쓰는 모바일 UA.
+     *
+     * 예전에는 Chrome/121 문자열을 고정해 두었는데, 구글 로그인은 오래된 브라우저를
+     * 신뢰하지 않아 세션을 다시 요구할 수 있다. 기본 UA에서 `wv` 표시만 떼어 쓴다.
+     */
+    private fun mobileUserAgent(): String {
+        mobileUa?.let { return it }
+        val base = WebSettings.getDefaultUserAgent(this).replace("; wv", "")
+        val ua = if (base.contains("Mobile")) {
+            base
+        } else {
+            base.replace("Safari/537.36", "Mobile Safari/537.36")
+        }
+        mobileUa = ua
+        return ua
+    }
+
+    /** 같은 Chrome 버전의 데스크톱 UA. 댓글·채팅 패널을 데스크톱 레이아웃으로 띄울 때 쓴다. */
+    private fun desktopUserAgent(): String {
+        desktopUa?.let { return it }
+        val version = Regex("Chrome/([0-9.]+)")
+            .find(WebSettings.getDefaultUserAgent(this))
+            ?.groupValues
+            ?.getOrNull(1)
+            ?.takeIf { it.isNotBlank() }
+            ?: FALLBACK_CHROME_VERSION
+        val ua = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
+            "Chrome/$version Safari/537.36"
+        desktopUa = ua
+        return ua
     }
 
     private fun setupControls() {
@@ -217,6 +288,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         settings.setJavaScriptEnabled(true)
         settings.setDomStorageEnabled(true)
         settings.setDatabaseEnabled(true)
+        settings.setSaveFormData(true)
         settings.setSupportZoom(true)
         settings.setBuiltInZoomControls(true)
         settings.setDisplayZoomControls(false)
@@ -227,7 +299,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         settings.setSupportMultipleWindows(false)
         settings.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW)
         settings.setCacheMode(WebSettings.LOAD_DEFAULT)
-        settings.setUserAgentString(MOBILE_USER_AGENT)
+        settings.setUserAgentString(mobileUserAgent())
 
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
             WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
@@ -242,16 +314,22 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupPanel() {
         panelWebView.setBackgroundColor(ContextCompat.getColor(this, R.color.surface_elevated))
+        // 패널도 같은 쿠키 저장소를 쓰므로 로그인 세션과 같은 계정 상태를 본다.
+        CookieManager.getInstance().setAcceptThirdPartyCookies(panelWebView, true)
         val settings = panelWebView.settings
         settings.setJavaScriptEnabled(true)
         settings.setDomStorageEnabled(true)
+        settings.setDatabaseEnabled(true)
+        settings.setSaveFormData(true)
         settings.setMediaPlaybackRequiresUserGesture(true)
-        settings.setUserAgentString(DESKTOP_USER_AGENT)
+        settings.setUserAgentString(desktopUserAgent())
         settings.setCacheMode(WebSettings.LOAD_DEFAULT)
 
         panelWebView.webViewClient = object : WebViewClient() {
             override fun onPageFinished(view: WebView, url: String?) {
                 panelProgress.visibility = View.GONE
+                // 구글 로그인·유튜브가 갱신한 쿠키를 바로 디스크에 남긴다.
+                flushCookies()
                 when (panelMode) {
                     PanelMode.COMMENTS -> injectCommentsLayout(view)
                     PanelMode.CHAT -> injectChatLayout(view)
@@ -414,7 +492,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
 
     private fun loadPanelUrl(url: String, desktop: Boolean) {
         panelProgress.visibility = View.VISIBLE
-        panelWebView.settings.setUserAgentString(if (desktop) DESKTOP_USER_AGENT else MOBILE_USER_AGENT)
+        panelWebView.settings.setUserAgentString(if (desktop) desktopUserAgent() else mobileUserAgent())
         panelWebView.loadUrl(url)
     }
 
@@ -602,7 +680,7 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
 
     private fun toggleUserAgent() {
         useDesktopUa = !useDesktopUa
-        val ua = if (useDesktopUa) DESKTOP_USER_AGENT else MOBILE_USER_AGENT
+        val ua = if (useDesktopUa) desktopUserAgent() else mobileUserAgent()
         webView.settings.setUserAgentString(ua)
         webView.reload()
         toast(getString(if (useDesktopUa) R.string.toast_desktop_mode else R.string.toast_mobile_mode))
@@ -668,6 +746,8 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
                 }
             }
             injectPlayerTweaks()
+            // 로그인·시청 기록 쿠키를 이 시점에 디스크로 내린다.
+            flushCookies()
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String?, isReload: Boolean) {
@@ -732,13 +812,8 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
         private const val ENABLED_ALPHA = 1.0f
         private const val DISABLED_ALPHA = 0.35f
 
-        private const val MOBILE_USER_AGENT =
-            "Mozilla/5.0 (Linux; Android 13; Pixel 6) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/121.0.0.0 Mobile Safari/537.36"
-
-        private const val DESKTOP_USER_AGENT =
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) " +
-                "Chrome/121.0.0.0 Safari/537.36"
+        /** 웹뷰 기본 UA에서 Chrome 버전을 못 읽었을 때만 쓰는 값. */
+        private const val FALLBACK_CHROME_VERSION = "131.0.0.0"
 
         @JvmStatic
         fun start(context: Context, url: String? = null) {

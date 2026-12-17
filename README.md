@@ -22,6 +22,23 @@
 - **Android Auto** — `automotive_app_desc.xml`, `YouTubeCarService`(Car App Library)로
   차량 화면에 안내/제어 템플릿 제공
 
+## 로그인 유지 (v1.0.1)
+
+앱을 다시 열 때마다 유튜브 로그인이 풀리던 원인과 수정 내용입니다.
+
+- **서드파티 쿠키 차단** — 웹뷰는 API 21부터 서드파티 쿠키를 기본으로 막습니다. 구글 로그인은
+  `accounts.google.com` 과 `youtube.com` 이 서로의 쿠키를 확인해야 성립하므로, 이 설정이 없으면
+  로그인을 마쳐도 다음 실행에서 로그아웃 상태로 보입니다. `CookieManager.setAcceptCookie(true)` 와
+  두 웹뷰(본문·댓글/채팅 패널) 모두에 `setAcceptThirdPartyCookies(webView, true)` 를 적용했습니다.
+- **쿠키 flush 누락** — 웹뷰는 쿠키를 백그라운드에서 늦게 디스크에 씁니다. `onPageFinished`, `onPause`,
+  `onStop`, `onDestroy`(destroy 직전·직후)에서 `CookieManager.flush()` 를 불러 세션을 남깁니다.
+  기존 `onDestroy` 는 `about:blank` 로드를 건 뒤 곧바로 `destroy()` 해 기록 중인 쿠키를 버릴 수 있었습니다.
+- **저장소 설정** — 두 웹뷰에 `domStorageEnabled`, `databaseEnabled`, `saveFormData` 를 켜고
+  `cacheMode = LOAD_DEFAULT` 를 유지합니다(쿠키·로컬 스토리지를 지우는 코드는 없습니다).
+- **UA 문자열** — `Chrome/121` 고정 UA 대신 웹뷰 기본 UA(실제 Chrome 버전, `wv` 토큰만 제거)를 씁니다.
+  구글 로그인은 오래된 브라우저 문자열을 신뢰하지 않아 세션을 다시 요구할 수 있습니다. 데스크톱 UA도
+  같은 버전 번호로 만들어 댓글·채팅 패널 레이아웃은 그대로 유지됩니다.
+
 ## 프로젝트 구조
 
 ```
@@ -126,8 +143,8 @@ gradle wrapper --gradle-version 8.7   # 최초 1회, gradlew 생성
   이 경우 `automotive_app_desc.xml`의 `projection`/`template` 선언과 충돌할 수 있으므로
   한 가지 방식만 남기고 시험하는 편이 안전합니다.
 - Google 계정 로그인은 웹뷰에서 차단될 수 있습니다("이 브라우저는 보안이 적용되지 않았습니다").
-  이때는 폰의 유튜브 앱으로 로그인한 상태에서 웹뷰가 쿠키를 공유하지 못하므로, 로그인 없이
-  보거나 데스크톱 모드로 전환해 보세요.
+  v1.0.1에서 쿠키 공유(서드파티 쿠키·flush)를 고쳤으므로, 그래도 막히면 폰의 Chrome에서 로그인한 뒤
+  앱에서 같은 계정으로 다시 시도해 보세요.
 - 프리미엄 전용 화질·다운로드·DRM 콘텐츠는 웹뷰에서 재생되지 않을 수 있습니다.
 
 ## 사용 팁
