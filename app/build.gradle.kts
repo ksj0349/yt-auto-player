@@ -15,9 +15,24 @@ android {
         versionName = "1.0.1"
     }
 
+    signingConfigs {
+        // GitHub Actions 러너는 매 실행마다 새 디버그 키를 만들어 서명이 바뀌었고,
+        // 그래서 새 APK를 이전 APK 위에 덮어 설치(업데이트)할 수 없었다.
+        // 저장소에 둔 테스트용 키로 고정해 빌드끼리 같은 서명을 쓴다.
+        // 배포용 키가 아니며 스토어 업로드에는 쓰지 않는다.
+        create("ciDebug") {
+            storeFile = rootProject.file("keystore/ci-debug.p12")
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+            storeType = "PKCS12"
+        }
+    }
+
     buildTypes {
         debug {
             isMinifyEnabled = false
+            signingConfig = signingConfigs.getByName("ciDebug")
         }
         release {
             isMinifyEnabled = false
