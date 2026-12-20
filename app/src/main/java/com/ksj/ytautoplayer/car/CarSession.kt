@@ -2,15 +2,18 @@ package com.ksj.ytautoplayer.car
 
 import android.content.Intent
 import androidx.car.app.CarContext
+import androidx.car.app.CarToast
 import androidx.car.app.Screen
 import androidx.car.app.Session
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
-import androidx.car.app.CarToast
+import androidx.car.app.model.CarIcon
 import androidx.car.app.model.ItemList
 import androidx.car.app.model.ListTemplate
+import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Row
 import androidx.car.app.model.Template
+import androidx.core.graphics.drawable.IconCompat
 import com.ksj.ytautoplayer.R
 import com.ksj.ytautoplayer.player.PlayerCommand
 
@@ -29,6 +32,17 @@ class CarSession : Session() {
 private class CarScreen(carContext: CarContext) : Screen(carContext) {
 
     override fun onGetTemplate(): Template {
+        return try {
+            buildMainTemplate()
+        } catch (e: RuntimeException) {
+            // 템플릿 검증 예외가 onGetTemplate 밖으로 나가면 차량 화면이
+            // "치명적인 오류로 실행할 수 없습니다"로 꺼진다. 같은 예외가 날 수 없는
+            // 단순 메시지 화면으로 대체해 세션이 살아 있게 한다.
+            buildErrorTemplate()
+        }
+    }
+
+    private fun buildMainTemplate(): Template {
         val list = ItemList.Builder()
             .addItem(
                 Row.Builder()
@@ -44,6 +58,8 @@ private class CarScreen(carContext: CarContext) : Screen(carContext) {
             )
             .build()
 
+        // ActionStrip 계약상 액션은 최대 2개, 그중 글자(title) 버튼은 최대 1개만 허용된다.
+        // 나머지 액션은 반드시 아이콘 전용(제목 없음)이어야 한다.
         val actionStrip = ActionStrip.Builder()
             .addAction(
                 Action.Builder()
@@ -60,7 +76,11 @@ private class CarScreen(carContext: CarContext) : Screen(carContext) {
             )
             .addAction(
                 Action.Builder()
-                    .setTitle(carContext.getString(R.string.car_action_home))
+                    .setIcon(
+                        CarIcon.Builder(
+                            IconCompat.createWithResource(carContext, R.drawable.ic_home)
+                        ).build()
+                    )
                     .setOnClickListener {
                         PlayerCommand.send(carContext, PlayerCommand.COMMAND_HOME)
                         CarToast.makeText(
@@ -80,4 +100,10 @@ private class CarScreen(carContext: CarContext) : Screen(carContext) {
             .setActionStrip(actionStrip)
             .build()
     }
+
+    private fun buildErrorTemplate(): Template =
+        MessageTemplate.Builder(carContext.getString(R.string.car_error_message))
+            .setTitle(carContext.getString(R.string.car_screen_title))
+            .setHeaderAction(Action.APP_ICON)
+            .build()
 }

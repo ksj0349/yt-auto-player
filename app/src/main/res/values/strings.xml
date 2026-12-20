@@ -55,6 +55,7 @@
     <string name="car_action_home">홈</string>
     <string name="car_toast_open">폰에서 플레이어를 엽니다.</string>
     <string name="car_toast_home">홈으로 이동했습니다.</string>
+    <string name="car_error_message">차량 화면을 표시하지 못했습니다. 폰에서 유튜브를 열어 사용해 주세요.</string>
     <string name="car_guide_title">Android Auto 안내</string>
     <string name="car_guide_message">1. 폰에 APK를 설치하고 앱을 한 번 실행합니다.\n2. Android Auto 설정에서 개발자 모드를 켭니다. (설정 → 앱 → Android Auto → 고급 → 앱 내 추가 설정 → 정보 → 버전을 10번 누름)\n3. 개발자 설정에서 ‘알 수 없는 출처’를 허용합니다.\n4. 차량에 연결한 뒤 런처에서 앱을 찾습니다.\n\n참고: 서드파티 영상 앱은 기기와 Android Auto 버전 정책에 따라 런처에 보이지 않거나, 별도의 프로젝션 인스톨러가 필요할 수 있습니다. 영상 재생은 Android Auto가 공식 지원하지 않아 주차 상태에서만, 그리고 기기 정책에 따라 동작이 달라질 수 있습니다.</string>
     <string name="car_guide_close">확인</string>
