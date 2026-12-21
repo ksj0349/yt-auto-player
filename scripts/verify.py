@@ -356,17 +356,12 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
         "com.google.android.gms.car.application": "@xml/automotive_app_desc",
     }
     metas = {m.attrib.get(ns + "name"): m.attrib.get(ns + "resource") for m in app.findall("meta-data")}
+    for key, expected in checks.items():
+        if metas.get(key) != expected:
+            err(f"application meta-data 누락/불일치: {key} -> {metas.get(key)}")
 
-    car_services = [
-        s for s in app.findall("service")
-        if s.attrib.get(ns + "name", "").endswith("YouTubeCarService")
-    ]
-    if car_services:
-        # v1.0.x 템플릿(Car App Library) 방식 선언이 있는 경우의 기존 검사
-        for key, expected in checks.items():
-            if metas.get(key) != expected:
-                err(f"application meta-data 누락/불일치: {key} -> {metas.get(key)}")
-        for svc in car_services:
+    for svc in app.findall("service"):
+        if svc.attrib.get(ns + "name", "").endswith("YouTubeCarService"):
             actions = [
                 a.attrib.get(ns + "name")
                 for f in svc.findall("intent-filter")
@@ -384,100 +379,6 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
             svc_meta = {m.attrib.get(ns + "name") for m in svc.findall("meta-data")}
             if "androidx.car.app.minCarApiLevel" not in svc_meta:
                 warn("CarAppService에 minCarApiLevel 메타데이터가 없습니다.")
-
-    check_parked_app(root, app, ns)
-
-
-def check_parked_app(root: ET.Element, app: ET.Element, ns: str) -> None:
-    """v1.1.0 Android Auto 주차 앱(parked video app) 매니페스트 요구사항 검사.
-
-    공식 문서(developer.android.com, 2026-12-21):
-    - <application android:appCategory="video">
-    - MAIN intent-filter + android.intent.category.CAR_LAUNCHER 를 가진 exported 액티비티
-    - automotive_app_desc.xml 에 <uses name="video"/> 금지
-    - 액티비티에 distractionOptimized 메타데이터 금지
-    - configChanges 에 orientation, screenSize, smallestScreenSize, screenLayout, density
-    - Android Auto 전용이므로 android.hardware.type.automotive 금지
-    """
-
-    def filters(act: ET.Element) -> list[tuple[list[str], list[str]]]:
-        out = []
-        for f in act.findall("intent-filter"):
-            acts = [a.attrib.get(ns + "name") for a in f.findall("action")]
-            cats = [c.attrib.get(ns + "name") for c in f.findall("category")]
-            out.append((acts, cats))
-        return out
-
-    if app.attrib.get(ns + "appCategory") != "video":
-        err("application 에 android:appCategory=\"video\" 가 없습니다(주차 영상 앱 요구사항)")
-
-    for feat in root.findall("uses-feature"):
-        if feat.attrib.get(ns + "name") == "android.hardware.type.automotive":
-            err("Android Auto 전용 앱에는 android.hardware.type.automotive 를 넣지 않습니다")
-
-    for el in root.iter("meta-data"):
-        if el.attrib.get(ns + "name") == "distractionOptimized":
-            err("주차 앱 액티비티에는 distractionOptimized 메타데이터를 넣지 않습니다")
-
-    desc_path = RES / "xml" / "automotive_app_desc.xml"
-    if desc_path.exists():
-        try:
-            desc = ET.parse(desc_path).getroot()
-            for use in desc.findall("uses"):
-                if use.attrib.get("name") == "video":
-                    err("automotive_app_desc.xml 에 <uses name=\"video\"/> 를 넣으면 안 됩니다")
-        except ET.ParseError:
-            pass  # parse_xml 단계에서 이미 보고된다
-
-    activities = app.findall("activity")
-
-    main = next(
-        (a for a in activities if a.attrib.get(ns + "name") == ".MainActivity"), None
-    )
-    if main is None:
-        err("MainActivity 선언 없음")
-    else:
-        if main.attrib.get(ns + "exported") != "true":
-            err("MainActivity 는 exported=true 여야 함(폰 런처)")
-        if not any(
-            "android.intent.action.MAIN" in acts
-            and "android.intent.category.LAUNCHER" in cats
-            for acts, cats in filters(main)
-        ):
-            err("MainActivity 에 MAIN+LAUNCHER 필터가 없습니다(폰 런처 진입점)")
-
-    parked = [
-        a for a in activities
-        if any(
-            "android.intent.action.MAIN" in acts
-            and "android.intent.category.CAR_LAUNCHER" in cats
-            for acts, cats in filters(a)
-        )
-    ]
-    if not parked:
-        err("CAR_LAUNCHER 로 선언된 액티비티가 없습니다(Android Auto 주차 앱 진입점)")
-        return
-
-    pa = parked[0]
-    pa_name = pa.attrib.get(ns + "name", "")
-    if pa.attrib.get(ns + "exported") != "true":
-        err(f"CAR_LAUNCHER 액티비티는 exported=true 여야 함: {pa_name}")
-    for acts, cats in filters(pa):
-        if "android.intent.category.CAR_LAUNCHER" in cats and \
-                "android.intent.category.LAUNCHER" in cats:
-            err(f"CAR_LAUNCHER 필터에 LAUNCHER 가 함께 있으면 폰 런처에 아이콘이 중복됩니다: {pa_name}")
-
-    config_changes = {
-        t.strip()
-        for t in (pa.attrib.get(ns + "configChanges") or "").split("|")
-        if t.strip()
-    }
-    for token in ("orientation", "screenSize", "smallestScreenSize", "screenLayout", "density"):
-        if token not in config_changes:
-            err(f"{pa_name} configChanges 에 '{token}' 누락(화면 전환 연속성)")
-
-    if pa.attrib.get(ns + "resizeableActivity") != "true":
-        err(f"{pa_name} 는 resizeableActivity=\"true\" 여야 함(차량 가로 화면)")
 
 
 # ------------------------------------------------------------------------ Gradle

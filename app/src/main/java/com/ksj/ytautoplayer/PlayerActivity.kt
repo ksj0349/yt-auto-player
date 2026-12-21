@@ -103,9 +103,6 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
     }
 
     override fun onPause() {
-        // 차량(Android Auto)이 주행을 감지해 화면을 가리거나 폰에서 다른 앱으로 넘어갈 때
-        // 영상과 소리가 계속되지 않도록 HTML5 비디오를 먼저 멈춘다(주차 앱 안전 지침 DD-2/DD-3).
-        pauseWebMedia()
         webView.onPause()
         webView.pauseTimers()
         flushCookies()
@@ -576,23 +573,6 @@ class PlayerActivity : AppCompatActivity(), PlayerBus.Listener {
     }
 
     // ------------------------------------------------------------------ 재생 제어
-
-    /** 페이지의 모든 <video> 요소를 일시정지한다(화면이 가려지거나 백그라운드로 갈 때). */
-    private fun pauseWebMedia() {
-        val js = """
-            (function() {
-              try {
-                var videos = document.getElementsByTagName('video');
-                for (var i = 0; i < videos.length; i++) { videos[i].pause(); }
-              } catch (e) { }
-            })();
-        """.trimIndent()
-        try {
-            webView.evaluateJavascript(js, null)
-        } catch (e: IllegalStateException) {
-            // 웹뷰가 이미 정리된 경우.
-        }
-    }
 
     private fun performPlayPause() {
         val js = """
