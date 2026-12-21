@@ -9,8 +9,25 @@
         android:name="android.hardware.touchscreen"
         android:required="false" />
 
+    <!--
+      v1.1.0: Android Auto 주차 앱(Parked Video App) 경로.
+
+      공식 문서(developer.android.com, 2026-12-21 갱신) 요구사항:
+      - 영상 주차 앱은 <application android:appCategory="video"> 를 선언한다.
+      - Android Auto 지원은 액티비티의 intent-filter에
+        android.intent.category.CAR_LAUNCHER 를 넣어 선언한다(Android 15+).
+      - automotive_app_desc.xml에 <uses name="video"/> 를 넣으면 안 된다.
+      - 어떤 액티비티에도 distractionOptimized=true 메타데이터를 넣지 않는다.
+      - configChanges에 orientation, screenSize, smallestScreenSize, screenLayout, density를 넣는다.
+      - Android Auto만 대상으로 하므로 android.hardware.type.automotive 는 넣지 않는다.
+
+      v1.0.x의 Car App Library(템플릿) 서비스 선언과 automotive_app_desc 메타데이터는
+      아래처럼 주석 처리해 두었다(주차 앱 경로만 남김). car/ 소스와
+      res/xml/automotive_app_desc.xml 은 되돌리기 쉽도록 그대로 남겨 두었다.
+    -->
     <application
         android:allowBackup="false"
+        android:appCategory="video"
         android:icon="@mipmap/ic_launcher"
         android:label="@string/app_name"
         android:roundIcon="@mipmap/ic_launcher_round"
@@ -19,16 +36,17 @@
         android:usesCleartextTraffic="false"
         tools:targetApi="34">
 
-        <!-- 차량(Android Auto)이 이 앱의 자동차 기능을 인식하도록 선언한다. -->
+        <!-- v1.0.x 템플릿 방식 선언. v1.1.0에서는 주차 앱 경로만 쓰므로 주석 처리한다.
         <meta-data
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
-        <!-- Car App Library가 사용하는 최소 차량 API 레벨. -->
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
             android:value="1" />
+        -->
 
+        <!-- 폰 런처 진입점: 평소처럼 앱 아이콘으로 연다(변경 없음). -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -40,16 +58,29 @@
             </intent-filter>
         </activity>
 
+        <!--
+          Android Auto 주차 앱 진입점 (v1.1.0).
+          - Android 15+ Android Auto가 주차 상태에서 이 액티비티를 차량 화면에 직접 띄운다.
+          - 차량 쪽(Android Auto 호스트)이 실행하므로 exported="true" 여야 한다.
+          - 폰 런처에 아이콘이 하나 더 생기지 않도록 LAUNCHER 카테고리는 넣지 않는다.
+          - 주행 상태 판정과 차단 화면은 Android Auto가 맡는다(주행 감지 시 앱 종료).
+        -->
         <activity
             android:name=".PlayerActivity"
-            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode"
-            android:exported="false"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|uiMode|density"
+            android:exported="true"
             android:label="@string/player_title"
             android:launchMode="singleTop"
             android:resizeableActivity="true"
-            android:supportsPictureInPicture="false" />
+            android:supportsPictureInPicture="false">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.CAR_LAUNCHER" />
+            </intent-filter>
+        </activity>
 
-        <!-- 차량 화면용 Car App Service (템플릿 UI) -->
+        <!-- v1.0.x 차량 화면용 Car App Service(템플릿 UI). v1.1.0에서는 주석 처리한다.
+             car/YouTubeCarService.kt, car/CarSession.kt 는 되돌리기 쉽도록 남겨 두었다.
         <service
             android:name=".car.YouTubeCarService"
             android:exported="true"
@@ -62,6 +93,7 @@
                 android:name="androidx.car.app.minCarApiLevel"
                 android:value="1" />
         </service>
+        -->
 
         <!-- 차량 화면의 버튼을 폰 플레이어로 전달하는 내부 전용 리시버 -->
         <receiver

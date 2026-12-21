@@ -3,8 +3,8 @@
 ![Build APK](https://github.com/ksj0349/yt-auto-player/actions/workflows/build-apk.yml/badge.svg)
 
 `m.youtube.com`을 그대로 띄우는 안드로이드 웹뷰 플레이어입니다. 폰에서 유튜브를 보면서
-댓글과 라이브 채팅을 오른쪽 패널로 함께 볼 수 있고, Android Auto용 Car App Service도
-포함되어 있습니다.
+댓글과 라이브 채팅을 오른쪽 패널로 함께 볼 수 있고, v1.1.0은 Android Auto **주차 앱(parked video app)**
+경로로 주차 중 차량 화면에 플레이어를 직접 띄웁니다(아래 “Android Auto 주차 앱 경로 (v1.1.0)” 참고).
 
 > 이 프로젝트는 처음부터 새로 작성한 Kotlin 앱입니다. 다른 앱의 APK를 디컴파일하거나
 > 라이선스를 우회한 코드를 쓰지 않았습니다.
@@ -19,8 +19,9 @@
 - **댓글 패널** — 같은 영상의 데스크톱 시청 페이지를 보조 웹뷰로 열고 플레이어를 숨긴 뒤
   댓글 영역으로 스크롤. 더보기 메뉴의 "이 페이지에서 댓글로 이동"으로 모바일 페이지에서도 이동 가능
 - **모바일/데스크톱 UA 전환** — 더보기 메뉴에서 즉시 전환하고 새로고침
-- **Android Auto** — `automotive_app_desc.xml`, `YouTubeCarService`(Car App Library)로
-  차량 화면에 안내/제어 템플릿 제공
+- **Android Auto** — v1.0.x: `automotive_app_desc.xml`, `YouTubeCarService`(Car App Library)로
+  차량 화면에 안내/제어 템플릿 제공. v1.1.0: `android:appCategory="video"` + `CAR_LAUNCHER` 주차 앱 경로로
+  주차 상태에서 차량 화면에 `PlayerActivity` 표시(템플릿 선언은 매니페스트에서 주석 처리)
 
 ## 로그인 유지 (v1.0.1)
 
@@ -63,6 +64,51 @@ GitHub Actions 러너의 디버그 키는 실행마다 새로 만들어졌고, �
   폴백 화면을 돌려줍니다.
 - `versionCode 3` · `versionName 1.0.2`. 서명은 v1.0.1과 같은 `keystore/ci-debug.p12`라 그대로 덮어 설치됩니다.
 
+## Android Auto 주차 앱 경로 (v1.1.0)
+
+v1.0.2까지의 Car App Library(템플릿) 화면은 차량 화면에서 안내·제어만 하고 영상은 폰에서 재생했습니다.
+v1.1.0은 Android 15 이상 Android Auto가 지원하는 **주차 앱(parked app)** 경로로 바꿔, 차가 P(주차)
+상태일 때 차량 화면에 `PlayerActivity`(m.youtube.com 웹뷰)를 직접 띄우는 방식입니다.
+`versionCode 4` · `versionName 1.1.0`.
+
+### 공식 문서에서 확인한 요구사항 (developer.android.com, 2026-12-21 갱신)
+- 영상 주차 앱은 `<application android:appCategory="video">` 를 선언합니다.
+  (`Build video apps for Android Automotive OS`, `android-for-cars-parked-apps` 스킬)
+- Android Auto 지원은 액티비티의 `MAIN` intent-filter에
+  `<category android:name="android.intent.category.CAR_LAUNCHER" />` 를 넣어 선언합니다
+  (`Add support for Android Auto to your parked app`). `LAUNCHER`와 같은 필터에 넣어도 되고
+  다른 필터에 둬도 된다고 문서에 적혀 있습니다. 이 앱은 폰 런처 아이콘이 중복되지 않도록
+  `MainActivity`(MAIN+LAUNCHER)와 `PlayerActivity`(MAIN+CAR_LAUNCHER)로 분리했습니다.
+- `automotive_app_desc.xml`에 `<uses name="video"/>` 를 넣으면 안 됩니다(영상 주차 앱 금지 항목).
+- 어떤 액티비티에도 `distractionOptimized` 메타데이터를 넣지 않습니다.
+- `configChanges` 에 `orientation`, `screenSize`, `smallestScreenSize`, `screenLayout`, `density` 를 넣습니다(LS-C1).
+- Android Auto만 대상으로 하므로 `android.hardware.type.automotive` 는 넣지 않습니다.
+
+### v1.1.0 매니페스트·코드 변경
+- `<application android:appCategory="video">` 추가.
+- `PlayerActivity`를 `exported="true"` + `MAIN`/`CAR_LAUNCHER` 필터로 공개(차량의 Android Auto 호스트가 실행).
+  `configChanges`에 `density` 추가. `resizeableActivity="true"` 유지, `screenOrientation`은 지정하지 않아
+  차량 디스플레이 방향(가로)을 그대로 따라갑니다.
+- v1.0.x의 템플릿 선언(`com.google.android.gms.car.application` 메타데이터, `androidx.car.app.minCarApiLevel`,
+  `YouTubeCarService`)은 `AndroidManifest.xml`에서 주석 처리했습니다. `car/` 소스와
+  `res/xml/automotive_app_desc.xml` 은 되돌리기 쉽도록 남겨 두었습니다(주석 해제 또는 `git revert`).
+- `PlayerActivity.onPause()`에서 페이지의 `<video>`를 먼저 일시정지합니다(주행 전환·화면 가림 시 소리 중단, DD-2/DD-3).
+- 폰 런처(`MainActivity`)와 로그인 유지 설정(서드파티 쿠키·`flush()`·웹뷰 기본 UA)은 v1.0.2와 동일합니다.
+
+### 차량에서 확인할 것 / 제약
+- 공식 표(`Build parked apps for cars`)에서 Video 카테고리는 Android Automotive OS 쪽으로만 표시되어 있고,
+  `Add support for Android Auto to your parked app`에도 **“Games are the only parked app category supported by
+  Android Auto at this time.”** 라고 적혀 있습니다. 영상 주차 앱을 Android Auto에서 지원하는 것은 아직 제한적입니다.
+- 구글 지원 페이지(2026-12-21 보도 기준)는 Android Auto 주차 영상 재생이 **폰 Android 17 이상**, 현대·기아 등
+  **일부 호환 차량**에서 된다고 안내합니다. Android Auto 설정의 연결된 차량 이름 아래에
+  `Parked video playback available` 표시가 있으면 지원 차량입니다. **현재 YouTube만 공식 영상 앱**이라고
+  되어 있어, 직접 설치한 이 앱은 런처에 나타나지 않을 수 있습니다.
+- 개발자 설정의 **알 수 없는 출처(Unknown sources)** 는 미디어·메시지·**주차 앱**에는 적용되고
+  Car App Library(템플릿) 앱에는 적용되지 않는다고 공식 문서(`Test Android apps for cars`)에 적혀 있습니다.
+  v1.1.0은 주차 앱 경로이므로 이 설정이 적용됩니다.
+- Android Auto는 차량 움직임을 감지하면 주차 앱을 자동으로 종료합니다.
+- 실기기·에뮬레이터 테스트를 하지 못했으므로 실제 차량 표시 여부는 차량에서 확인해야 합니다.
+
 ## 프로젝트 구조
 
 ```
@@ -75,7 +121,7 @@ yt-auto-player/
 │     ├─ java/com/ksj/ytautoplayer/
 │     │  ├─ MainActivity.kt            시작 화면
 │     │  ├─ PlayerActivity.kt          웹뷰 플레이어 + 패널 + 전체 화면
-│     │  ├─ car/
+│     │  ├─ car/                         v1.0.x 템플릿(매니페스트에서 주석 처리, 소스 보존)
 │     │  │  ├─ YouTubeCarService.kt    Car App Service
 │     │  │  └─ CarSession.kt           차량 화면 템플릿
 │     │  └─ player/
@@ -153,19 +199,10 @@ gradle wrapper --gradle-version 8.7   # 최초 1회, gradlew 생성
   Android Auto 버전에 따라 동작이 달라지며, 별도의 프로젝션 인스톨러(예: AAAD, AARE 계열)가
   필요할 수 있습니다.
 - Android 15 이상의 Android Auto는 **주차 상태에서** 일부 카테고리(주차용 앱)의 액티비티를
-  헤드유닛에 직접 띄울 수 있습니다. 이 경로를 시도하려면 매니페스트에 다음을 추가해야 합니다
-  (요구사항 범위 밖이라 기본값으로는 넣지 않았습니다).
-  ```xml
-  <application android:appCategory="video" ...>
-  <activity android:name=".PlayerActivity" ...>
-      <intent-filter>
-          <action android:name="android.intent.action.MAIN" />
-          <category android:name="android.intent.category.CAR_LAUNCHER" />
-      </intent-filter>
-  </activity>
-  ```
-  이 경우 `automotive_app_desc.xml`의 `projection`/`template` 선언과 충돌할 수 있으므로
-  한 가지 방식만 남기고 시험하는 편이 안전합니다.
+  헤드유닛에 직접 띄울 수 있습니다. v1.1.0은 이 경로를 씁니다 — 매니페스트에
+  `android:appCategory="video"` 와 `PlayerActivity`의 `MAIN`/`CAR_LAUNCHER` 필터를 넣고,
+  기존 `automotive_app_desc.xml`(projection/template) 선언은 매니페스트에서 주석 처리했습니다.
+  위 “Android Auto 주차 앱 경로 (v1.1.0)”의 제약(Android 17+ 폰, 호환 차량, YouTube만 공식 영상 앱)을 참고하세요.
 - Google 계정 로그인은 웹뷰에서 차단될 수 있습니다("이 브라우저는 보안이 적용되지 않았습니다").
   v1.0.1에서 쿠키 공유(서드파티 쿠키·flush)를 고쳤으므로, 그래도 막히면 폰의 Chrome에서 로그인한 뒤
   앱에서 같은 계정으로 다시 시도해 보세요.
