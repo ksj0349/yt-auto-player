@@ -263,7 +263,10 @@ def check_balance(path: Path, text: str) -> None:
         err(f"닫히지 않은 '{opener}': {path.name} {open_line}행")
 
 
-R_REF_RE = re.compile(r"\bR\.(string|color|drawable|layout|id|style|xml|mipmap|dimen)\.([A-Za-z0-9_]+)")
+# android.R.* 는 프레임워크 리소스라 이 앱의 R 정의를 검사하지 않는다.
+R_REF_RE = re.compile(
+    r"(?<!android\.)\bR\.(string|color|drawable|layout|id|style|xml|mipmap|dimen)\.([A-Za-z0-9_]+)"
+)
 
 
 def check_kotlin(trees: dict[Path, ET.Element], res: dict[str, set[str]],
@@ -360,6 +363,20 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
         if metas.get(key) != expected:
             err(f"application meta-data 누락/불일치: {key} -> {metas.get(key)}")
 
+    # v1.2.0: NavigationTemplate + Surface 를 쓰려면 두 권한과 minCarApiLevel=5 가 필요하다.
+    app_meta_values = {m.attrib.get(ns + "name"): m.attrib.get(ns + "value") for m in app.findall("meta-data")}
+    if app_meta_values.get("androidx.car.app.minCarApiLevel") != "5":
+        err(
+            "application minCarApiLevel 은 5 여야 함: "
+            f"{app_meta_values.get('androidx.car.app.minCarApiLevel')}"
+        )
+    permissions = {
+        p.attrib.get(ns + "name") for p in root.findall("uses-permission")
+    }
+    for needed in ("androidx.car.app.ACCESS_SURFACE", "androidx.car.app.NAVIGATION_TEMPLATES"):
+        if needed not in permissions:
+            err(f"매니페스트 권한 누락: {needed}")
+
     for svc in app.findall("service"):
         if svc.attrib.get(ns + "name", "").endswith("YouTubeCarService"):
             actions = [
@@ -374,11 +391,20 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
                 for f in svc.findall("intent-filter")
                 for c in f.findall("category")
             ]
-            if "androidx.car.app.category.IOT" not in cats:
-                err("CarAppService 카테고리 누락 (IOT)")
+            if "androidx.car.app.category.NAVIGATION" not in cats:
+                err("CarAppService 카테고리 누락 (NAVIGATION)")
             svc_meta = {m.attrib.get(ns + "name") for m in svc.findall("meta-data")}
             if "androidx.car.app.minCarApiLevel" not in svc_meta:
                 warn("CarAppService에 minCarApiLevel 메타데이터가 없습니다.")
+            svc_meta_values = {
+                m.attrib.get(ns + "name"): m.attrib.get(ns + "value")
+                for m in svc.findall("meta-data")
+            }
+            if svc_meta_values.get("androidx.car.app.minCarApiLevel") != "5":
+                err(
+                    "CarAppService minCarApiLevel 은 5 여야 함: "
+                    f"{svc_meta_values.get('androidx.car.app.minCarApiLevel')}"
+                )
 
 
 # ------------------------------------------------------------------------ Gradle
@@ -416,6 +442,7 @@ def check_gradle() -> None:
         "androidx.webkit:webkit",
         "androidx.constraintlayout:constraintlayout",
         "androidx.car.app:app",
+        "androidx.car.app:app-projected",
     ]:
         if dep not in app_gradle:
             err(f"의존성 누락: {dep}")

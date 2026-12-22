@@ -5,6 +5,10 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- NavigationTemplate의 Surface를 받아 VirtualDisplay로 웹뷰를 그리는 데 필요하다. -->
+    <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
+    <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
+
     <uses-feature
         android:name="android.hardware.touchscreen"
         android:required="false" />
@@ -24,10 +28,10 @@
             android:name="com.google.android.gms.car.application"
             android:resource="@xml/automotive_app_desc" />
 
-        <!-- Car App Library가 사용하는 최소 차량 API 레벨. -->
+        <!-- Car App Library가 사용하는 최소 차량 API 레벨. SurfaceCallback.onClick은 API 레벨 5부터다. -->
         <meta-data
             android:name="androidx.car.app.minCarApiLevel"
-            android:value="1" />
+            android:value="5" />
 
         <activity
             android:name=".MainActivity"
@@ -49,18 +53,18 @@
             android:resizeableActivity="true"
             android:supportsPictureInPicture="false" />
 
-        <!-- 차량 화면용 Car App Service (템플릿 UI) -->
+        <!-- 차량 화면용 Car App Service (NavigationTemplate + Surface) -->
         <service
             android:name=".car.YouTubeCarService"
             android:exported="true"
             android:label="@string/app_name">
             <intent-filter>
                 <action android:name="androidx.car.app.CarAppService" />
-                <category android:name="androidx.car.app.category.IOT" />
+                <category android:name="androidx.car.app.category.NAVIGATION" />
             </intent-filter>
             <meta-data
                 android:name="androidx.car.app.minCarApiLevel"
-                android:value="1" />
+                android:value="5" />
         </service>
 
         <!-- 차량 화면의 버튼을 폰 플레이어로 전달하는 내부 전용 리시버 -->

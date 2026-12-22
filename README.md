@@ -74,6 +74,39 @@ v1.1.0(Android 15+ 주차 앱 경로, `appCategory="video"` + `CAR_LAUNCHER`)은
   `com.google.android.gms.car.application` 메타데이터가 복원되었습니다.
   `appCategory="video"` 와 `CAR_LAUNCHER` 카테고리는 제거되었습니다.
 
+## Android Auto 내비게이션 Surface 웹뷰 (v1.2.0)
+
+`v1.1.1`의 목록(`ListTemplate`) 안내 화면을, 차량 화면에 유튜브 웹뷰를 직접 띄우는
+`NavigationTemplate` + `SurfaceCallback` + `VirtualDisplay` + `Presentation` + `WebView` 구조로 바꿨습니다.
+
+- **매니페스트** — `androidx.car.app.ACCESS_SURFACE`, `androidx.car.app.NAVIGATION_TEMPLATES` 권한을
+  추가하고 `YouTubeCarService` 카테고리를 `androidx.car.app.category.NAVIGATION`으로 바꿨습니다.
+  `SurfaceCallback.onClick`을 쓰기 위해 `androidx.car.app.minCarApiLevel`을 `5`로 올렸습니다.
+  `res/xml/automotive_app_desc.xml`의 `<uses name="template" />`는 그대로입니다.
+- **CarWebScreen** (`CarSession.kt`) — `SurfaceCallback`을 등록하고, `NavigationTemplate`의
+  `ActionStrip`에 뒤로·홈·새로고침 아이콘 버튼 3개를 둡니다(액션 4개 이하·기본 액션 1개 이하 제약 준수).
+  - `onSurfaceAvailable`에서 `VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY | VIRTUAL_DISPLAY_FLAG_PRESENTATION`
+    가상 디스플레이를 만들고 그 위에 `CarWebPresentation`을 띄웁니다.
+  - `onVisibleAreaChanged` / `onStableAreaChanged`의 안전 영역을 웹뷰 패딩으로 반영합니다.
+  - `onSurfaceDestroyed`에서 Presentation·WebView·VirtualDisplay·Surface를 안전하게 해제합니다.
+  - `onClick(x, y)`은 `ACTION_DOWN`/`ACTION_UP` `MotionEvent`로, `onScroll(dx, dy)`는
+    `WebView.scrollBy`(`canScrollVertically` 확인)로 웹뷰에 전달합니다.
+  - `AudioManager` 오디오 포커스(API 26+ `AudioFocusRequest`)를 요청하고, 상실 시 영상을 일시정지하며
+    화면 파괴 시 해제합니다.
+  - `onGetTemplate()`·`createPresentation()`의 `RuntimeException`은 원인을 담은 `MessageTemplate`
+    폴백(다시 시도 버튼)으로 보여 줍니다.
+- **CarWebPresentation** (`CarWebPresentation.kt`) — `m.youtube.com`을 띄우는 웹뷰.
+  폰 `PlayerActivity`와 같은 로그인 유지 설정(서드파티 쿠키 허용, `CookieManager.flush()`
+  (`onPageFinished`·`onStop`·해제 시), 웹뷰 기본 UA에서 `wv` 표시만 뗀 모바일 UA)을 쓰고,
+  `mediaPlaybackRequiresUserGesture = false`, `MIXED_CONTENT_ALWAYS_ALLOW`, 하드웨어 가속,
+  `WebChromeClient`(전체 화면·권한)를 설정합니다.
+- `versionCode 6` · `versionName 1.2.0`. 서명은 기존 `keystore/ci-debug.p12` 그대로라 덮어 설치됩니다.
+- 실차 확인 포인트와 한계
+  - 사이드로딩 앱은 최신 Android Auto 런처에 안 보일 수 있습니다(별도 인스톨러가 필요할 수 있음).
+  - 갤럭시(One UI)에서는 가상 디스플레이의 웹뷰 영상이 검게 나올 수 있습니다.
+  - Android Auto 정책상 주행 중 영상 표시는 금지됩니다. **정차·주차 중에만** 사용하세요.
+  - 문제가 생기면 `app-debug-v1.1.1-backup.apk`로 되돌리거나 커밋을 `git revert`하면 됩니다.
+
 ## 프로젝트 구조
 
 ```
@@ -88,7 +121,8 @@ yt-auto-player/
 │     │  ├─ PlayerActivity.kt          웹뷰 플레이어 + 패널 + 전체 화면
 │     │  ├─ car/
 │     │  │  ├─ YouTubeCarService.kt    Car App Service
-│     │  │  └─ CarSession.kt           차량 화면 템플릿
+│     │  │  ├─ CarSession.kt           차량 화면(NavigationTemplate + SurfaceCallback)
+│     │  │  └─ CarWebPresentation.kt   VirtualDisplay 위 웹뷰 Presentation
 │     │  └─ player/
 │     │     ├─ YoutubeUrlParser.kt     영상 ID 추출
 │     │     ├─ PlayerCommand.kt        폰↔차량 명령 규약
