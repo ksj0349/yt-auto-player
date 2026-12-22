@@ -107,6 +107,32 @@ v1.1.0(Android 15+ 주차 앱 경로, `appCategory="video"` + `CAR_LAUNCHER`)은
   - Android Auto 정책상 주행 중 영상 표시는 금지됩니다. **정차·주차 중에만** 사용하세요.
   - 문제가 생기면 `app-debug-v1.1.1-backup.apk`로 되돌리거나 커밋을 `git revert`하면 됩니다.
 
+## 풀블리드 + 오버레이 아이콘 바 (v1.3.0)
+
+v1.2.0의 차량 화면에서 상단 `ActionStrip`(←·🏠·↻)이 영상 영역을 줄이고 위·좌·우에 검은 여백이 크게 생기던 문제를 고쳤습니다.
+
+- **원인** — v1.2.0은 `onVisibleAreaChanged`/`onStableAreaChanged`의 사각형을 교집합해 루트 `FrameLayout`에
+  패딩으로 넣었습니다. `stableArea`는 액션 스트립이 숨겨져 있어도 늘 작은 사각형으로 남기 때문에,
+  Android Auto가 스트립을 숨겨도 웹뷰가 커지지 않았습니다.
+- **풀블리드** — 이제 웹뷰는 Surface 전체(`MATCH_PARENT × MATCH_PARENT`)를 채우고, 하단 작업표시줄이
+  가리는 높이만 `setBottomInset`으로 아래쪽 패딩합니다(상단·좌우 패딩 없음).
+- **호스트 ActionStrip 최소화** — `androidx.car.app:app:1.4.0`의 `NavigationTemplate.Builder.build()`는
+  actionStrip이 없으면 `IllegalStateException("Action strip for this template must be set")`,
+  `ActionStrip.Builder.build()`는 액션이 없으면 `IllegalStateException`을 던지므로 `setActionStrip`을
+  뺄 수 없습니다. 그래서 표준 `Action.PAN` 1개만 남겼습니다(터치스크린에서는 PAN 버튼이 표시되지 않고,
+  Android Auto는 10초 무입력 시 스트립을 숨깁니다).
+- **터치 콜백** — `onClick`/`onScroll` 같은 Surface 상호작용 콜백은 map action strip에 `Action.PAN`이 있어야
+  전달되므로 `setMapActionStrip(ActionStrip(PAN))`을 추가했습니다(터치스크린에서는 표시되지 않음).
+- **오버레이 아이콘 바** (`CarWebPresentation`) — 루트 `FrameLayout` 위에 반투명 다크 원형 버튼 3개
+  (← 뒤로, 🏠 홈, ↻ 새로고침, 지름 60dp)를 상단 중앙에 겹쳐 올립니다. 웹뷰 크기는 줄지 않습니다.
+  - 처음 열리거나 나타난 뒤 4초가 지나면 250ms 페이드아웃 후 `View.GONE`.
+  - 오버레이가 숨겨진 상태에서 화면을 터치하면 오버레이만 다시 보여 주고(첫 탭은 웹뷰로 넘기지 않아 영상
+    오클릭을 막음), 오버레이가 보이는 상태에서는 버튼 히트 영역(±6dp 여유)이면 뒤로/홈/새로고침을 실행,
+    버튼 바깥이면 웹뷰로 탭을 전달하고 4초 타이머를 다시 시작합니다.
+  - 전체 화면 HTML5 영상은 오버레이 아래에 삽입해 아이콘이 가려지지 않게 했습니다.
+- `versionCode 7` · `versionName 1.3.0`. 서명은 기존 `keystore/ci-debug.p12` 그대로라 덮어 설치됩니다.
+- 문제가 생기면 `app-debug-v1.2.0-backup.apk`로 되돌리면 됩니다.
+
 ## 프로젝트 구조
 
 ```

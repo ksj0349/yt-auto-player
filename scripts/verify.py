@@ -407,6 +407,66 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
                 )
 
 
+# ------------------------------------------------------------------ car screen
+
+
+def check_car_screen() -> None:
+    """v1.3.0 차량 화면(NavigationTemplate + Surface 오버레이) 구조 검사."""
+    car_dir = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "car"
+    session = car_dir / "CarSession.kt"
+    presentation = car_dir / "CarWebPresentation.kt"
+    if not session.exists() or not presentation.exists():
+        err("차량 화면 소스(CarSession.kt / CarWebPresentation.kt)가 없습니다.")
+        return
+    s = session.read_text(encoding="utf-8")
+    p = presentation.read_text(encoding="utf-8")
+
+    # car-app 1.4.0: NavigationTemplate.Builder.build()는 actionStrip이 없으면
+    # IllegalStateException("Action strip for this template must be set"),
+    # ActionStrip.Builder.build()는 액션이 없으면 IllegalStateException을 던진다.
+    if "NavigationTemplate.Builder()" not in s:
+        err("CarSession.kt: NavigationTemplate.Builder() 를 찾지 못했습니다.")
+    if ".setActionStrip(" not in s:
+        err("CarSession.kt: NavigationTemplate은 actionStrip이 필수라 .setActionStrip(...)이 있어야 합니다.")
+    if ".setMapActionStrip(" not in s:
+        err("CarSession.kt: 터치 콜백을 받으려면 .setMapActionStrip(...)에 Action.PAN이 필요합니다.")
+    if "Action.PAN" not in s:
+        err("CarSession.kt: 최소 액션은 표준 Action.PAN 이어야 합니다.")
+    if "onExitRequested" not in s:
+        err("CarSession.kt: CarWebPresentation.onExitRequested(뒤로가기 종료 요청) 연결이 없습니다.")
+    if "setContentPadding" in s:
+        err("CarSession.kt: v1.3.0 풀블리드에서는 setContentPadding을 쓰지 않고 setBottomInset만 씁니다.")
+    if ".setBottomInset(" not in s:
+        err("CarSession.kt: 하단 작업표시줄 여백용 setBottomInset 호출이 없습니다.")
+    if "override fun onClick(" not in s:
+        err("CarSession.kt: SurfaceCallback.onClick 구현이 없습니다.")
+    if "override fun onScroll(" not in s:
+        err("CarSession.kt: SurfaceCallback.onScroll 구현이 없습니다.")
+
+    # CarWebPresentation: 풀블리드 WebView + 오버레이 아이콘 3개 + 4초 자동 숨김 + 터치 재표시.
+    checks = [
+        ("FrameLayout", "루트 FrameLayout"),
+        ("OVERLAY_HIDE_DELAY_MS = 4_000L", "오버레이 4초 자동 숨김 상수"),
+        ("View.GONE", "오버레이 GONE 처리"),
+        (".alpha(0f)", "오버레이 페이드아웃"),
+        ("R.drawable.ic_back", "뒤로 오버레이 버튼(PNG/벡터 ic_back)"),
+        ("R.drawable.ic_home", "홈 오버레이 버튼(ic_home)"),
+        ("R.drawable.ic_refresh", "새로고침 오버레이 버튼(ic_refresh)"),
+        ("onExitRequested", "뒤로가기 종료 요청 콜백"),
+        ("fun tap(", "탭 처리 tap(x, y)"),
+        ("fun setBottomInset(", "하단 여백 setBottomInset"),
+        ("fun scrollBy(", "스크롤 처리 scrollBy"),
+        ("offsetDescendantRectToMyCoords", "버튼 히트 판정"),
+    ]
+    for needle, label in checks:
+        if needle not in p:
+            err(f"CarWebPresentation.kt: {label} 누락({needle})")
+
+    # verify.py 자신은 쓰지 않지만 CarSession이 CarWebPresentation을 연결하는지 확인
+    if "CarWebPresentation(" not in s:
+        err("CarSession.kt: CarWebPresentation 생성이 없습니다.")
+
+
 # ------------------------------------------------------------------------ Gradle
 
 def check_gradle() -> None:
@@ -436,6 +496,10 @@ def check_gradle() -> None:
         err(f"minSdk 는 26 이어야 함: {values.get('minSdk')}")
     if values.get("targetSdk") != "34":
         err(f"targetSdk 는 34 여야 함: {values.get('targetSdk')}")
+    if not re.search(r"versionCode\s*=\s*\d+", app_gradle):
+        err("app/build.gradle.kts 에 versionCode 없음")
+    if not re.search(r'versionName\s*=\s*"[^"]+"', app_gradle):
+        err("app/build.gradle.kts 에 versionName 없음")
 
     for dep in [
         "androidx.appcompat:appcompat",
@@ -517,6 +581,7 @@ def main() -> int:
     layout_ids = check_layout_ids(trees)
     check_kotlin(trees, res, layout_ids)
     check_manifest_classes(trees)
+    check_car_screen()
     check_gradle()
     check_workflow()
 

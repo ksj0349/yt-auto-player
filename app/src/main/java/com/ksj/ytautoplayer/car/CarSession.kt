@@ -17,11 +17,9 @@ import androidx.car.app.SurfaceCallback
 import androidx.car.app.SurfaceContainer
 import androidx.car.app.model.Action
 import androidx.car.app.model.ActionStrip
-import androidx.car.app.model.CarIcon
 import androidx.car.app.model.MessageTemplate
 import androidx.car.app.model.Template
 import androidx.car.app.navigation.model.NavigationTemplate
-import androidx.core.graphics.drawable.IconCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
@@ -46,6 +44,12 @@ class CarSession : Session() {
  * NavigationTemplate은 Android Auto가 지도·영상 같은 사용자 Surface를 그릴 수 있게 허용하는
  * 템플릿이며, 매니페스트에 NAVIGATION_TEMPLATES·ACCESS_SURFACE 권한과
  * android:minCarApiLevel=5(onClick 사용)가 선언되어 있어야 한다.
+ *
+ * v1.3.0: car-app 1.4.0의 NavigationTemplate.Builder.build()는 actionStrip이 없으면
+ * IllegalStateException("Action strip for this template must be set")을 던지고,
+ * ActionStrip.Builder.build()는 액션이 하나도 없으면 IllegalStateException을 던진다.
+ * 그래서 호스트 action strip은 최소한의 표준 액션(Action.PAN) 하나만 둔다(터치스크린에서는
+ * 표시되지 않음). 뒤로·홈·새로고침 버튼은 CarWebPresentation이 Surface 위에 오버레이로 그린다.
  */
 class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback {
 
@@ -130,28 +134,26 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
     }
 
     private fun buildNavigationTemplate(): Template {
-        // NavigationTemplate의 ActionStrip은 액션 4개 이하, 글자 제목 액션 4개 이하,
-        // 기본(primary) 액션 1개 이하만 허용한다. 아이콘만 있는 커스텀 액션 3개는 이 안에 든다.
+        // car-app 1.4.0: NavigationTemplate은 actionStrip이 필수라 setActionStrip을 뺄 수 없고,
+        // ActionStrip은 액션이 최소 1개여야 한다. 그래서 상단을 차지하던 ←·🏠·↻ 커스텀 액션 3개를
+        // 표준 PAN 액션 1개로 줄인다. PAN 버튼은 터치스크린에서 표시되지 않고, Android Auto는
+        // 상호작용이 없으면 액션 스트립을 스스로 숨기므로 영상 화면을 가리지 않는다.
+        // (버튼 동작은 CarWebPresentation의 오버레이 아이콘 바가 맡는다.)
         val actionStrip = ActionStrip.Builder()
-            .addAction(iconAction(R.drawable.ic_back) { goBack() })
-            .addAction(iconAction(R.drawable.ic_home) { presentation?.goHome() })
-            .addAction(iconAction(R.drawable.ic_refresh) { presentation?.reload() })
+            .addAction(Action.PAN)
+            .build()
+
+        // 터치·스크롤 콜백(onClick/onScroll)을 받으려면 map action strip에 Action.PAN이 있어야 한다.
+        // (터치스크린에서는 이 PAN 버튼이 표시되지 않는다.)
+        val mapActionStrip = ActionStrip.Builder()
+            .addAction(Action.PAN)
             .build()
 
         return NavigationTemplate.Builder()
             .setActionStrip(actionStrip)
+            .setMapActionStrip(mapActionStrip)
             .build()
     }
-
-    private fun iconAction(iconRes: Int, onClick: () -> Unit): Action =
-        Action.Builder()
-            .setIcon(
-                CarIcon.Builder(
-                    IconCompat.createWithResource(carContext, iconRes)
-                ).build()
-            )
-            .setOnClickListener { onClick() }
-            .build()
 
     private fun buildErrorTemplate(reason: String): Template {
         val message = carContext.getString(R.string.car_error_message) + "\n\n" +
@@ -192,11 +194,6 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
             invalidate()
         } catch (e: RuntimeException) {
         }
-    }
-
-    private fun goBack() {
-        if (presentation?.goBack() == true) return
-        finish()
     }
 
     // ------------------------------------------------------------- Surface 수신
@@ -290,6 +287,8 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
                 display = presentationDisplay,
                 startUrl = YoutubeUrlParser.HOME_URL
             )
+            // 오버레이 뒤로 버튼으로 웹뷰 히스토리를 다 되돌렸으면 차량 화면을 닫는다.
+            webPresentation.onExitRequested = { finish() }
             presentation = webPresentation
             presentationError = null
             webPresentation.show()
@@ -336,33 +335,39 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
 
     // ------------------------------------------------------------------ 안전 영역
 
+    /**
+     * v1.3.0: 상단·좌우 여백은 두지 않는다(풀블리드).
+     * - v1.2.0은 visibleArea와 stableArea를 교집합해 상단 액션 스트립 높이만큼 루트를 패딩했다.
+     *   Android Auto가 액션 스트립을 숨겨도 stableArea는 늘 작은 사각형으로 남기 때문에
+     *   영상이 계속 작아 보였다.
+     * - 이제 WebView는 Surface 전체를 채우고, 하단 작업표시줄(시스템 바)이 가리는 높이만 패딩한다.
+     *   상단 아이콘은 CarWebPresentation의 오버레이 버튼이 4초 뒤 스스로 사라졌다가 터치하면 나타난다.
+     */
     private fun applySafeArea() {
         val current = presentation ?: return
         val w = displayWidth
         val h = displayHeight
         if (w <= 0 || h <= 0) return
-        val bounds = safeBounds(w, h)
-        current.setContentPadding(
-            bounds.left,
-            bounds.top,
-            (w - bounds.right).coerceAtLeast(0),
-            (h - bounds.bottom).coerceAtLeast(0)
-        )
+        current.setBottomInset(bottomInsetFor(w, h))
     }
 
-    private fun safeBounds(w: Int, h: Int): Rect {
-        val full = Rect(0, 0, w, h)
-        if (w <= 0 || h <= 0) return full
-        val bounds = Rect(full)
-        val visible = visibleArea?.takeIf { !it.isEmpty }?.let { clampRect(it, w, h) }
-        if (visible != null && !bounds.intersect(visible)) return full
-        val stable = stableArea?.takeIf { !it.isEmpty }?.let { clampRect(it, w, h) }
-        if (stable != null && !bounds.intersect(stable)) return full
-        // 호스트가 비정상적으로 작은 영역을 보내면 무시하고 전체 화면을 쓴다.
-        val minWidth = (w * MIN_VISIBLE_FRACTION).toInt()
+    /** visibleArea·stableArea 중 유효한 사각형의 아래 끝을 기준으로 하단 여백만 계산한다. */
+    private fun bottomInsetFor(w: Int, h: Int): Int {
         val minHeight = (h * MIN_VISIBLE_FRACTION).toInt()
-        if (bounds.width() < minWidth || bounds.height() < minHeight) return full
-        return bounds
+        var lowest = h
+        var found = false
+        for (rect in listOfNotNull(visibleArea, stableArea)) {
+            val clamped = clampRect(rect, w, h) ?: continue
+            // 호스트가 비정상적으로 작은 영역을 보내면 그 사각형은 무시한다.
+            if (clamped.height() < minHeight) continue
+            if (!found || clamped.bottom < lowest) {
+                lowest = clamped.bottom
+                found = true
+            }
+        }
+        if (!found) return 0
+        val inset = (h - lowest).coerceAtLeast(0)
+        return if (inset > (h * MAX_BOTTOM_INSET_FRACTION).toInt()) 0 else inset
     }
 
     private fun clampRect(source: Rect, w: Int, h: Int): Rect? {
@@ -411,5 +416,6 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
     companion object {
         private const val VIRTUAL_DISPLAY_NAME = "yt-auto-player-car"
         private const val MIN_VISIBLE_FRACTION = 0.4f
+        private const val MAX_BOTTOM_INSET_FRACTION = 0.35f
     }
 }
