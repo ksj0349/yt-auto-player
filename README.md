@@ -133,6 +133,30 @@ v1.2.0의 차량 화면에서 상단 `ActionStrip`(←·🏠·↻)이 영상 영
 - `versionCode 7` · `versionName 1.3.0`. 서명은 기존 `keystore/ci-debug.p12` 그대로라 덮어 설치됩니다.
 - 문제가 생기면 `app-debug-v1.2.0-backup.apk`로 되돌리면 됩니다.
 
+## 분할화면 모드 전환 (v1.4.0)
+
+Coolwalk 분할화면에서 네이버지도·티맵 옆에 나란히 뜨게 하기 위해 **차량 화면 모드**를 추가했습니다.
+
+- **두 개의 CarAppService, 한 번에 하나만 활성화** — 카테고리는 매니페스트 선언이라 런타임에 바꿀 수 없어,
+  서비스를 두 개 선언하고 `PackageManager.setComponentEnabledSetting(..., DONT_KILL_APP)`으로
+  항상 정확히 하나만 켭니다.
+  - `YouTubeWeatherCarService` — `androidx.car.app.category.WEATHER`, **기본 활성**. 내비게이션 슬롯을
+    네이버지도·티맵 등에 남겨 두고 분할화면에 함께 표시됩니다. 매니페스트 `minCarApiLevel=7`.
+  - `YouTubeCarService` — `androidx.car.app.category.NAVIGATION`, **기본 비활성**. 기존 v1.3.0 전체화면.
+- **구조 공유** — `YouTubeWeatherCarService`는 `YouTubeCarService`를 상속해 같은 `CarSession` /
+  `CarWebScreen` / `CarWebPresentation`(NavigationTemplate + SurfaceCallback + VirtualDisplay + WebView +
+  4초 자동 숨김 오버레이)을 그대로 씁니다. `NAVIGATION_TEMPLATES`·`ACCESS_SURFACE` 권한만 쓰고
+  `MAP_TEMPLATES`는 넣지 않습니다.
+- **별도 `minCarApiLevel`** — WEATHER 카테고리는 car-app 1.4.0에서 API 레벨 7부터 인식됩니다.
+  라이브러리가 읽는 앱 전역 값(`<application>`)은 호환성을 위해 5를 유지하고(API 5~6 호스트에서도
+  NAVIGATION 전체 모드가 바인딩됨), WEATHER 서비스 선언에는 7을 적었습니다.
+- **폰 UI** (`MainActivity`) — 시작 화면의 ‘차량 화면 모드’ 카드에서 라디오로 고릅니다.
+  `분할 모드 (WEATHER · 기본)` / `전체 모드 (NAVIGATION)`. 바꾸면 토스트로
+  “차량(Android Auto)을 다시 연결하면 적용됩니다.”를 보여 줍니다. 앱을 열 때마다 저장된 모드와
+  컴포넌트 상태를 `CarCategory.sync()`로 맞춥니다.
+- `versionCode 8` · `versionName 1.4.0`. 서명은 기존 `keystore/ci-debug.p12` 그대로입니다.
+- 문제가 생기면 `app-debug-v1.3.0-backup.apk`로 되돌리면 됩니다.
+
 ## 프로젝트 구조
 
 ```
@@ -146,7 +170,9 @@ yt-auto-player/
 │     │  ├─ MainActivity.kt            시작 화면
 │     │  ├─ PlayerActivity.kt          웹뷰 플레이어 + 패널 + 전체 화면
 │     │  ├─ car/
-│     │  │  ├─ YouTubeCarService.kt    Car App Service
+│     │  │  ├─ YouTubeCarService.kt    Car App Service (NAVIGATION, 전체 모드)
+│     │  │  ├─ YouTubeWeatherCarService.kt  WEATHER 카테고리 서비스 (분할 모드, 기본)
+│     │  │  ├─ CarCategory.kt          WEATHER/NAVIGATION 선택 저장·컴포넌트 전환
 │     │  │  ├─ CarSession.kt           차량 화면(NavigationTemplate + SurfaceCallback)
 │     │  │  └─ CarWebPresentation.kt   VirtualDisplay 위 웹뷰 Presentation
 │     │  └─ player/

@@ -290,7 +290,7 @@ def check_kotlin(trees: dict[Path, ET.Element], res: dict[str, set[str]],
         if path.parent != expected_dir:
             err(f"package와 폴더 경로 불일치: {rel} (package {pkg})")
 
-        decl = re.findall(r"^(?:private\s+|internal\s+|public\s+)?(?:class|object|interface)\s+([A-Za-z0-9_]+)", text, re.M)
+        decl = re.findall(r"^(?:(?:private|internal|public|open|abstract|sealed|data|enum|inner|annotation|value)\s+)*(?:class|object|interface)\s+([A-Za-z0-9_]+)", text, re.M)
         if not decl:
             err(f"클래스/오브젝트 선언 없음: {rel}")
         elif path.stem not in decl:
@@ -406,6 +406,43 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
                     f"{svc_meta_values.get('androidx.car.app.minCarApiLevel')}"
                 )
 
+    # v1.4.0: WEATHER(분할) / NAVIGATION(전체) 서비스 두 개를 두고 하나만 활성화한다.
+    if "androidx.car.app.MAP_TEMPLATES" in permissions:
+        err("MAP_TEMPLATES 권한을 추가하면 안 됩니다(NAVIGATION_TEMPLATES 와 함께 두면 검토 거부).")
+    services = {svc.attrib.get(ns + "name", ""): svc for svc in app.findall("service")}
+    nav = services.get(".car.YouTubeCarService")
+    if nav is not None and nav.attrib.get(ns + "enabled") != "false":
+        err("YouTubeCarService 는 기본 비활성(android:enabled=\"false\")이어야 합니다.")
+    weather = services.get(".car.YouTubeWeatherCarService")
+    if weather is None:
+        err("매니페스트에 YouTubeWeatherCarService 서비스가 없습니다.")
+    else:
+        w_actions = [
+            a.attrib.get(ns + "name")
+            for f in weather.findall("intent-filter")
+            for a in f.findall("action")
+        ]
+        w_cats = [
+            c.attrib.get(ns + "name")
+            for f in weather.findall("intent-filter")
+            for c in f.findall("category")
+        ]
+        if "androidx.car.app.CarAppService" not in w_actions:
+            err("YouTubeWeatherCarService: CarAppService 액션 누락")
+        if "androidx.car.app.category.WEATHER" not in w_cats:
+            err("YouTubeWeatherCarService: WEATHER 카테고리 누락")
+        if weather.attrib.get(ns + "enabled") == "false":
+            err("YouTubeWeatherCarService 는 기본 활성이어야 합니다.")
+        w_meta_values = {
+            m.attrib.get(ns + "name"): m.attrib.get(ns + "value")
+            for m in weather.findall("meta-data")
+        }
+        if w_meta_values.get("androidx.car.app.minCarApiLevel") != "7":
+            err(
+                "YouTubeWeatherCarService minCarApiLevel 은 7 이어야 함: "
+                f"{w_meta_values.get('androidx.car.app.minCarApiLevel')}"
+            )
+
 
 # ------------------------------------------------------------------ car screen
 
@@ -465,6 +502,38 @@ def check_car_screen() -> None:
     # verify.py 자신은 쓰지 않지만 CarSession이 CarWebPresentation을 연결하는지 확인
     if "CarWebPresentation(" not in s:
         err("CarSession.kt: CarWebPresentation 생성이 없습니다.")
+
+
+def check_car_mode_switch() -> None:
+    """v1.4.0 WEATHER/NAVIGATION 카테고리 스위치 검사."""
+    car_dir = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "car"
+    category = car_dir / "CarCategory.kt"
+    weather = car_dir / "YouTubeWeatherCarService.kt"
+    main_activity = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "MainActivity.kt"
+    if not category.exists():
+        err("CarCategory.kt 가 없습니다.")
+    else:
+        c = category.read_text(encoding="utf-8")
+        for needle, label in [
+            ("setComponentEnabledSetting", "컴포넌트 활성 상태 전환"),
+            ("DONT_KILL_APP", "프로세스 유지 플래그"),
+            ("YouTubeWeatherCarService", "WEATHER 서비스 참조"),
+            ("YouTubeCarService", "NAVIGATION 서비스 참조"),
+            ("WEATHER", "WEATHER 모드"),
+            ("NAVIGATION", "NAVIGATION 모드"),
+        ]:
+            if needle not in c:
+                err(f"CarCategory.kt: {label} 누락({needle})")
+    if not weather.exists():
+        err("YouTubeWeatherCarService.kt 가 없습니다.")
+    if main_activity.exists():
+        m = main_activity.read_text(encoding="utf-8")
+        if "CarCategory.sync(" not in m:
+            err("MainActivity.kt: 앱 시작 시 CarCategory.sync 호출이 없습니다.")
+        if "CarCategory.applyMode(" not in m:
+            err("MainActivity.kt: 모드 변경 시 CarCategory.applyMode 호출이 없습니다.")
+        if "carModeGroup" not in m:
+            err("MainActivity.kt: 차량 화면 모드 라디오(carModeGroup) 연결이 없습니다.")
 
 
 # ------------------------------------------------------------------------ Gradle
@@ -582,6 +651,7 @@ def main() -> int:
     check_kotlin(trees, res, layout_ids)
     check_manifest_classes(trees)
     check_car_screen()
+    check_car_mode_switch()
     check_gradle()
     check_workflow()
 

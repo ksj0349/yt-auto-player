@@ -12,8 +12,11 @@ import androidx.car.app.Session
  *
  * HostValidator.ALLOW_ALL_HOSTS_VALIDATOR 는 스토어를 거치지 않고 직접 설치한 빌드를
  * 테스트할 때 필요하다. 정식 배포 시에는 기본 검증기로 되돌리는 것이 좋다.
+ *
+ * v1.4.0: WEATHER 카테고리의 [YouTubeWeatherCarService] 가 이 클래스를 상속해 같은 세션·
+ * 호스트 검증을 쓴다. 이 서비스(NAVIGATION)는 '전체 모드'용이며 기본 비활성이다.
  */
-class YouTubeCarService : CarAppService() {
+open class YouTubeCarService : CarAppService() {
 
     override fun createHostValidator(): HostValidator = HostValidator.ALLOW_ALL_HOSTS_VALIDATOR
 
