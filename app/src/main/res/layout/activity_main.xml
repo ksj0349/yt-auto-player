@@ -83,6 +83,45 @@
                 android:textColor="@color/text_secondary"
                 android:textSize="15sp" />
 
+            <!-- v1.5.0: 백그라운드 재생 중일 때만 보이는 중지 카드 -->
+            <LinearLayout
+                android:id="@+id/bgPlaybackCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="16dp"
+                android:background="@drawable/bg_mode_card"
+                android:orientation="vertical"
+                android:padding="16dp"
+                android:visibility="gone">
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="@string/main_bg_title"
+                    android:textColor="@color/text_primary"
+                    android:textSize="15sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="@string/main_bg_desc"
+                    android:textColor="@color/text_secondary"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/stopBackgroundButton"
+                    android:layout_width="match_parent"
+                    android:layout_height="48dp"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_button_secondary"
+                    android:text="@string/main_bg_stop"
+                    android:textAllCaps="false"
+                    android:textColor="@color/text_primary"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
             <!-- v1.4.0: 차량 화면 모드 선택 (Coolwalk 분할 WEATHER / 전체 NAVIGATION) -->
             <LinearLayout
                 android:layout_width="match_parent"

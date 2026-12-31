@@ -188,6 +188,42 @@ WebView 의 타이머/렌더링과 Surface 재사용을 보강했습니다.
 - `versionCode 9` · `versionName 1.4.1`. 서명은 기존 `keystore/ci-debug.p12` 그대로입니다.
 - 문제가 생기면 `app-debug-v1.4.0-backup.apk`로 되돌리면 됩니다.
 
+## 백그라운드 재생·무리프레쉬 이어보기 (v1.5.0)
+
+차량에서 재생 중 네이버지도로 목적지를 찍거나 앱서랍·후방카메라로 잠시 전환하면 소리가 멈추고
+다시 열면 `m.youtube.com` 이 처음부터 리프레쉬되던 문제를 고쳤습니다. 이제 **오디오는 백그라운드에서
+계속 재생되고, 차량 화면에 돌아오면 보던 시점 그대로 즉시 이어서** 나옵니다.
+
+- **원인** — `CarWebScreen` 의 `ON_STOP` 에서 `abandonAudioFocus()` + `pauseVideo()` 를 불렀고,
+  `onSurfaceDestroyed`(및 `ON_DESTROY`)에서 `CarWebPresentation`·`WebView` 를 완전히 파괴했습니다.
+- **`CarWebHolder` (프로세스 싱글턴)** — VirtualDisplay·Presentation·WebView 를 `CarWebScreen` 의
+  생명주기와 분리해 계속 살려 둡니다.
+  - `onSurfaceDestroyed`: `virtualDisplay.setSurface(null)` 로 차량 Surface 만 분리합니다.
+    Presentation·WebView 를 파괴하지 않고 `pauseVideo()` 도 부르지 않습니다.
+  - `onSurfaceAvailable`: 살아 있는 VirtualDisplay 가 있으면 크기가 같을 때는 `setSurface(surface)`,
+    바뀌었을 때는 `virtualDisplay.resize(w, h, dpi)` 후 `setSurface(surface)` 만 합니다.
+    WebView 는 다시 만들지 않고 `ensureActive()`·`applySafeArea()` 로 즉시 이어 그립니다.
+  - 최초 생성이거나 이전 VirtualDisplay 가 완전히 사라진 경우에만 새로 만듭니다.
+- **`CarPlaybackService` (포그라운드 서비스, `foregroundServiceType="mediaPlayback"`)** —
+  - 저중요도·무음 알림(“유튜브 백그라운드 재생 중”)과 **“종료” 버튼**을 띄웁니다. 종료 버튼을 누르면
+    `CarWebHolder.releaseAll()` 로 WebView·VirtualDisplay·Presentation·오디오 포커스·서비스를 모두 정리합니다.
+  - 오디오 포커스: `USAGE_MEDIA` / `CONTENT_TYPE_MOVIE`, `setWillPauseWhenDucked(false)`.
+    `LOSS_TRANSIENT_CAN_DUCK`(내비 안내 음성)은 멈추지 않고 유지, `LOSS_TRANSIENT`(전화 수신)는
+    일시정지 후 `AUDIOFOCUS_GAIN` 에서 이어 재생, `LOSS`(다른 음악 앱)는 일시정지합니다.
+  - `ON_STOP`·`onSurfaceDestroyed` 에서는 오디오 포커스를 버리지 않고 영상을 일시정지하지 않습니다.
+  - 매니페스트 권한: `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PLAYBACK`, `POST_NOTIFICATIONS`,
+    `WAKE_LOCK`. Android 13+ 알림 권한은 앱 시작 시 요청하며 거부돼도 크래시 없이 동작합니다.
+- **유튜브 모바일 백그라운드 방지 JS (`CarWebPresentation`)** — `document.hidden`·`visibilityState`
+  (및 webkit 변형)를 항상 ‘보이는 상태’로 고정하고 `visibilitychange` 이벤트를 억제해 웹뷰가
+  숨김 상태로 판단해 스스로 일시정지하지 않게 방어합니다(페이지마다 한 번만, `window.__ytapVis`).
+  오디오 포커스가 돌아오면 `resumeVideo()` 로 일시정지된 영상을 이어 재생합니다.
+- **완전 종료 경로** — (1) 알림의 **“종료”** 버튼, (2) 폰 앱(`MainActivity`)에 백그라운드 재생 중일
+  때만 보이는 **“백그라운드 재생 중지”** 카드, (3) 차량 오버레이 뒤로가기로 히스토리 끝까지 나온 경우
+  (의도적 종료 → 화면 `finish()` + 정리). 다른 앱 전환·앱서랍·후방카메라·세션 종료는 종료로
+  취급하지 않습니다.
+- `versionCode 10` · `versionName 1.5.0`. 서명은 기존 `keystore/ci-debug.p12` 그대로입니다.
+- 문제가 생기면 `app-debug-v1.4.1-backup.apk`로 되돌리면 됩니다.
+
 ## 프로젝트 구조
 
 ```
@@ -205,6 +241,8 @@ yt-auto-player/
 │     │  │  ├─ YouTubeWeatherCarService.kt  WEATHER 카테고리 서비스 (분할 모드, 기본)
 │     │  │  ├─ CarCategory.kt          WEATHER/NAVIGATION 선택 저장·컴포넌트 전환
 │     │  │  ├─ CarSession.kt           차량 화면(NavigationTemplate + SurfaceCallback)
+│     │  │  ├─ CarWebHolder.kt         v1.5.0 프로세스 싱글턴(VirtualDisplay·WebView 보존)
+│     │  │  ├─ CarPlaybackService.kt   v1.5.0 포그라운드 재생 서비스 + 오디오 포커스
 │     │  │  └─ CarWebPresentation.kt   VirtualDisplay 위 웹뷰 Presentation
 │     │  └─ player/
 │     │     ├─ YoutubeUrlParser.kt     영상 ID 추출

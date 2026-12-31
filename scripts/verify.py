@@ -448,15 +448,20 @@ def check_manifest_classes(trees: dict[Path, ET.Element]) -> None:
 
 
 def check_car_screen() -> None:
-    """v1.3.0 차량 화면(NavigationTemplate + Surface 오버레이) 구조 검사."""
+    """v1.3.0~v1.5.0 차량 화면(NavigationTemplate + Surface 오버레이 + 프로세스 싱글턴 홀더) 구조 검사."""
     car_dir = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "car"
     session = car_dir / "CarSession.kt"
     presentation = car_dir / "CarWebPresentation.kt"
+    holder = car_dir / "CarWebHolder.kt"
     if not session.exists() or not presentation.exists():
         err("차량 화면 소스(CarSession.kt / CarWebPresentation.kt)가 없습니다.")
         return
+    if not holder.exists():
+        err("CarWebHolder.kt 가 없습니다(v1.5.0 프로세스 싱글턴 홀더).")
+        return
     s = session.read_text(encoding="utf-8")
     p = presentation.read_text(encoding="utf-8")
+    h = holder.read_text(encoding="utf-8")
 
     # car-app 1.4.0: NavigationTemplate.Builder.build()는 actionStrip이 없으면
     # IllegalStateException("Action strip for this template must be set"),
@@ -469,12 +474,12 @@ def check_car_screen() -> None:
         err("CarSession.kt: 터치 콜백을 받으려면 .setMapActionStrip(...)에 Action.PAN이 필요합니다.")
     if "Action.PAN" not in s:
         err("CarSession.kt: 최소 액션은 표준 Action.PAN 이어야 합니다.")
-    if "onExitRequested" not in s:
-        err("CarSession.kt: CarWebPresentation.onExitRequested(뒤로가기 종료 요청) 연결이 없습니다.")
-    if "setContentPadding" in s:
+    if "onExitRequested" not in h:
+        err("CarWebHolder.kt: CarWebPresentation.onExitRequested(뒤로가기 종료 요청) 연결이 없습니다.")
+    if "setContentPadding" in s or "setContentPadding" in h:
         err("CarSession.kt: v1.3.0 풀블리드에서는 setContentPadding을 쓰지 않고 setBottomInset만 씁니다.")
-    if ".setBottomInset(" not in s:
-        err("CarSession.kt: 하단 작업표시줄 여백용 setBottomInset 호출이 없습니다.")
+    if ".setBottomInset(" not in h:
+        err("CarWebHolder.kt: 하단 작업표시줄 여백용 setBottomInset 호출이 없습니다.")
     if "override fun onClick(" not in s:
         err("CarSession.kt: SurfaceCallback.onClick 구현이 없습니다.")
     if "override fun onScroll(" not in s:
@@ -499,9 +504,9 @@ def check_car_screen() -> None:
         if needle not in p:
             err(f"CarWebPresentation.kt: {label} 누락({needle})")
 
-    # verify.py 자신은 쓰지 않지만 CarSession이 CarWebPresentation을 연결하는지 확인
-    if "CarWebPresentation(" not in s:
-        err("CarSession.kt: CarWebPresentation 생성이 없습니다.")
+    # v1.5.0: CarWebPresentation 생성은 프로세스 싱글턴 홀더가 맡는다.
+    if "CarWebPresentation(" not in h:
+        err("CarWebHolder.kt: CarWebPresentation 생성이 없습니다.")
 
 
 def check_car_mode_switch() -> None:
@@ -576,9 +581,180 @@ def check_car_webview_recovery() -> None:
         (".setSurface(", "Surface 인스턴스 교체 재사용"),
         ("ensureActive()", "Surface/영역 변경 시 렌더링 재개"),
     ]
+    holder = car_dir / "CarWebHolder.kt"
+    if not holder.exists():
+        err("CarWebHolder.kt 가 없습니다.")
+        return
+    h = holder.read_text(encoding="utf-8")
+    for needle, label in s_checks:
+        if needle not in h:
+            err(f"CarWebHolder.kt: {label} 누락({needle})")
+
+
+def check_background_playback() -> None:
+    """v1.5.0 백그라운드 오디오 연속 재생·무리프레쉬 이어보기 구조 검사."""
+    car_dir = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "car"
+    session = car_dir / "CarSession.kt"
+    presentation = car_dir / "CarWebPresentation.kt"
+    holder = car_dir / "CarWebHolder.kt"
+    service = car_dir / "CarPlaybackService.kt"
+    main_activity = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "MainActivity.kt"
+    layout = RES / "layout" / "activity_main.xml"
+    for path in (session, presentation, holder, service, main_activity, layout):
+        if not path.exists():
+            err(f"v1.5.0 파일 없음: {path.relative_to(ROOT)}")
+            return
+    s = session.read_text(encoding="utf-8")
+    p = presentation.read_text(encoding="utf-8")
+    h = holder.read_text(encoding="utf-8")
+    svc = service.read_text(encoding="utf-8")
+    m = main_activity.read_text(encoding="utf-8")
+    lay = layout.read_text(encoding="utf-8")
+
+    # --- CarWebHolder: 프로세스 싱글턴이 VirtualDisplay·Presentation·WebView 보존
+    h_checks = [
+        ("object CarWebHolder", "프로세스 싱글턴 object"),
+        ("VirtualDisplay", "VirtualDisplay 보존"),
+        ("createVirtualDisplay(", "VirtualDisplay 생성"),
+        (".resize(", "크기 변경 시 VirtualDisplay.resize"),
+        (".setSurface(null)", "표면 분리 setSurface(null)"),
+        ("fun onSurfaceAvailable(", "표면 재연결 처리"),
+        ("fun onSurfaceDestroyed(", "표면 분리 처리"),
+        ("fun releaseAll(", "완전 종료 releaseAll"),
+        ("CarPlaybackService.start(", "백그라운드 재생 서비스 시작"),
+        ("CarPlaybackService.stop(", "백그라운드 재생 서비스 종료"),
+        ("isActive", "재생 활성 상태 노출"),
+    ]
+    for needle, label in h_checks:
+        if needle not in h:
+            err(f"CarWebHolder.kt: {label} 누락({needle})")
+
+    # onSurfaceDestroyed 안에서는 pauseVideo/abandonAudioFocus 를 부르지 않는다.
+    destroy_start = h.find("fun onSurfaceDestroyed(")
+    if destroy_start >= 0:
+        nxt = h.find("\n    fun ", destroy_start + 10)
+        body = strip_kotlin(h[destroy_start:nxt if nxt > 0 else len(h)])
+        for forbidden in ("pauseVideo", "abandonAudioFocus", "releasePresentation", "dismiss"):
+            if forbidden in body:
+                err(f"CarWebHolder.kt: onSurfaceDestroyed 에서 {forbidden} 를 부르면 안 됩니다.")
+
+    # --- CarWebScreen: ON_STOP·ON_DESTROY 에서 멈추거나 파괴하지 않는다
+    s_checks = [
+        ("CarWebHolder.attachScreen(", "화면 attach"),
+        ("CarWebHolder.detachScreen(", "화면 detach"),
+        ("CarWebHolder.onSurfaceAvailable(", "표면 위임"),
+        ("CarWebHolder.onSurfaceDestroyed()", "표면 분리 위임"),
+        ("CarWebHolder.tap(", "터치 위임"),
+        ("CarWebHolder.scrollBy(", "스크롤 위임"),
+        ("CarWebHolder.onScreenStarted()", "ON_START 처리"),
+        ("CarWebHolder.onScreenStopped()", "ON_STOP 처리"),
+        ("CarWebHolder.error", "오류 표시 위임"),
+    ]
     for needle, label in s_checks:
         if needle not in s:
             err(f"CarSession.kt: {label} 누락({needle})")
+    for forbidden in ("abandonAudioFocus", "releasePresentation"):
+        if forbidden in s:
+            err(f"CarSession.kt: v1.5.0 에서 {forbidden} 는 CarPlaybackService/CarWebHolder 가 맡습니다.")
+    stop_start = s.find("Lifecycle.Event.ON_STOP")
+    if stop_start >= 0:
+        nxt = s.find("Lifecycle.Event.", stop_start + 10)
+        body = strip_kotlin(s[stop_start:nxt if nxt > 0 else len(s)])
+        for forbidden in ("pauseVideo", "abandonAudioFocus", "releaseAll"):
+            if forbidden in body:
+                err(f"CarSession.kt: ON_STOP 에서 {forbidden} 를 부르면 안 됩니다.")
+    destroy_start = s.find("Lifecycle.Event.ON_DESTROY")
+    if destroy_start >= 0:
+        nxt = s.find("Lifecycle.Event.", destroy_start + 10)
+        body = strip_kotlin(s[destroy_start:nxt if nxt > 0 else len(s)])
+        for forbidden in ("pauseVideo", "releaseAll", "releasePresentation"):
+            if forbidden in body:
+                err(f"CarSession.kt: ON_DESTROY 에서 {forbidden} 를 부르면 안 됩니다.")
+
+    # --- CarWebPresentation: 백그라운드 가시성 방어 JS + 재개
+    p_checks = [
+        ("fun resumeVideo(", "오디오 포커스 복귀 시 이어 재생"),
+        ("fun pauseVideo(", "일시정지"),
+        ("injectVisibilityShield(", "가시성 방어 주입"),
+        ("__ytapVis", "가시성 방어 중복 방지 플래그"),
+        ("'visibilityState'", "visibilityState 고정"),
+        ("'hidden'", "document.hidden 고정"),
+        ("'visibilitychange'", "visibilitychange 억제"),
+        ("e.stopImmediatePropagation()", "이벤트 전파 차단"),
+    ]
+    for needle, label in p_checks:
+        if needle not in p:
+            err(f"CarWebPresentation.kt: {label} 누락({needle})")
+
+    # --- CarPlaybackService: 포그라운드 + 오디오 포커스
+    svc_checks = [
+        ("class CarPlaybackService", "서비스 클래스"),
+        ("ServiceCompat.startForeground(", "포그라운드 시작"),
+        ("FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK", "mediaPlayback 타입"),
+        ("NotificationChannel(", "알림 채널"),
+        ("IMPORTANCE_LOW", "저중요도 채널"),
+        ("setOngoing(true)", "진행 중 알림"),
+        ("ic_notification", "알림 아이콘"),
+        ("addAction(", "알림 종료 액션"),
+        ("R.string.notif_action_stop", "종료 버튼 문구"),
+        ("ACTION_STOP", "종료 액션 상수"),
+        ("CarWebHolder.releaseAll(this)", "종료 시 웹뷰·가상디스플레이 정리"),
+        ("setWillPauseWhenDucked(false)", "덕킹 시 일시정지 안 함"),
+        ("CONTENT_TYPE_MOVIE", "콘텐츠 타입"),
+        ("USAGE_MEDIA", "사용 용도"),
+        ("AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK", "내비 안내 덕킹"),
+        ("AUDIOFOCUS_LOSS_TRANSIENT", "전화 수신 일시정지"),
+        ("AUDIOFOCUS_LOSS ->", "영구 포커스 상실"),
+        ("AUDIOFOCUS_GAIN ->", "포커스 복귀 재생"),
+        ("CarWebHolder.pause()", "일시정지 위임"),
+        ("CarWebHolder.resume()", "재개 위임"),
+        ("abandonAudioFocusRequest(", "종료 시 포커스 반납"),
+    ]
+    for needle, label in svc_checks:
+        if needle not in svc:
+            err(f"CarPlaybackService.kt: {label} 누락({needle})")
+
+    # --- 매니페스트: 권한 + 서비스 등록
+    root = parse_xml(MANIFEST)
+    if root is not None:
+        ns = "{http://schemas.android.com/apk/res/android}"
+        permissions = {p.attrib.get(ns + "name") for p in root.findall("uses-permission")}
+        for needed in (
+            "android.permission.FOREGROUND_SERVICE",
+            "android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK",
+            "android.permission.POST_NOTIFICATIONS",
+            "android.permission.WAKE_LOCK",
+        ):
+            if needed not in permissions:
+                err(f"매니페스트 권한 누락: {needed}")
+        app = root.find("application")
+        playback = None
+        if app is not None:
+            for svc_el in app.findall("service"):
+                if svc_el.attrib.get(ns + "name") == ".car.CarPlaybackService":
+                    playback = svc_el
+        if playback is None:
+            err("매니페스트에 .car.CarPlaybackService 서비스 등록이 없습니다.")
+        else:
+            if playback.attrib.get(ns + "exported") != "false":
+                err("CarPlaybackService 는 android:exported=\"false\" 여야 합니다.")
+            if playback.attrib.get(ns + "foregroundServiceType") != "mediaPlayback":
+                err("CarPlaybackService foregroundServiceType 은 mediaPlayback 이어야 합니다.")
+
+    # --- MainActivity: 백그라운드 재생 중지 버튼
+    m_checks = [
+        ("stopBackgroundButton", "중지 버튼 연결"),
+        ("bgPlaybackCard", "재생 중일 때만 보이는 카드"),
+        ("CarWebHolder.releaseAll(this)", "중지 시 웹뷰·가상디스플레이 정리"),
+        ("CarPlaybackService.stop(this)", "중지 시 서비스 정지"),
+        ("POST_NOTIFICATIONS", "Android 13+ 알림 권한 요청"),
+    ]
+    for needle, label in m_checks:
+        if needle not in m:
+            err(f"MainActivity.kt: {label} 누락({needle})")
+    for needle in ("@+id/bgPlaybackCard", "@+id/stopBackgroundButton"):
+        if needle not in lay:
+            err(f"activity_main.xml: {needle} 누락")
 
 
 def check_gradle() -> None:
@@ -696,6 +872,7 @@ def main() -> int:
     check_car_screen()
     check_car_mode_switch()
     check_car_webview_recovery()
+    check_background_playback()
     check_gradle()
     check_workflow()
 

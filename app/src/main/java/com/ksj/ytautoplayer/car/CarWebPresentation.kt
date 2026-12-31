@@ -35,7 +35,6 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
-import androidx.car.app.CarContext
 import androidx.core.view.WindowCompat
 import com.ksj.ytautoplayer.PlayerActivity
 import com.ksj.ytautoplayer.R
@@ -64,12 +63,18 @@ import com.ksj.ytautoplayer.player.YoutubeUrlParser
  * - 렌더러 프로세스가 죽으면(onRenderProcessGone) WebView를 새로 만들어 다시 불러온다.
  * - 로드 오류·지연 시 화면 중앙의 반투명 상태 배지로 원인(오류 코드·URL·progress)을
  *   보여 주고, 배지를 탭하면 다시 불러온다. 정상 로드되면 배지는 스스로 사라진다.
+ *
+ * v1.5.0 백그라운드 재생:
+ * - 이 Presentation 은 [CarWebHolder] 가 소유하며 차량 화면(Screen)이 사라져도 파괴되지 않는다.
+ * - document.hidden / visibilityState 를 항상 '보이는 상태' 로 고정하고 visibilitychange 를
+ *   억제해, 표면이 잠시 떨어진 동안 웹뷰·유튜브가 스스로 영상을 멈추지 않게 방어한다.
+ * - 오디오 포커스가 돌아오면 [resumeVideo] 로 하던 영상을 이어서 재생한다.
  */
 class CarWebPresentation(
-    carContext: CarContext,
+    context: Context,
     display: Display,
     private val startUrl: String
-) : Presentation(carContext, display, android.R.style.Theme_DeviceDefault_NoActionBar) {
+) : Presentation(context, display, android.R.style.Theme_DeviceDefault_NoActionBar) {
 
     private var root: FrameLayout? = null
     private var webView: WebView? = null
@@ -469,6 +474,7 @@ class CarWebPresentation(
     /** 차량 화면이 다시 보이거나 Surface 가 다시 붙을 때 웹뷰 타이머와 프레임 갱신을 보장한다. */
     fun ensureActive() {
         val wv = webView ?: return
+        injectVisibilityShield(wv)
         try {
             wv.onResume()
             wv.resumeTimers()
@@ -636,6 +642,7 @@ class CarWebPresentation(
     }
 
     private fun injectPlayerTweaks(view: WebView) {
+        injectVisibilityShield(view)
         val js = "(function(){try{" +
             "var styleId='ytap-style';" +
             "if(document.getElementById(styleId)){return;}" +
@@ -643,6 +650,30 @@ class CarWebPresentation(
             "style.id=styleId;" +
             "style.textContent='ytm-mealbar-promo-renderer, ytm-app-promo, ytd-mealbar-promo-renderer, .app-install-banner { display: none !important; }';" +
             "(document.head||document.documentElement).appendChild(style);" +
+            "}catch(e){}})();"
+        try {
+            view.evaluateJavascript(js, null)
+        } catch (e: RuntimeException) {
+        }
+    }
+
+    /**
+     * v1.5.0: 웹뷰가 백그라운드(차량 표면 분리) 상태를 스스로 인지해 유튜브가 영상을 일시정지하지
+     * 않도록 document.hidden / visibilityState 를 항상 '보이는 상태'로 고정하고 visibilitychange
+     * 이벤트를 억제한다. 페이지마다 한 번만(window.__ytapVis) 정의한다.
+     */
+    private fun injectVisibilityShield(view: WebView) {
+        val js = "(function(){try{" +
+            "if(window.__ytapVis){return;}" +
+            "window.__ytapVis=true;" +
+            "try{Object.defineProperty(document,'hidden',{get:function(){return false;},configurable:true});}catch(e){}" +
+            "try{Object.defineProperty(document,'webkitHidden',{get:function(){return false;},configurable:true});}catch(e){}" +
+            "try{Object.defineProperty(document,'visibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}" +
+            "try{Object.defineProperty(document,'webkitVisibilityState',{get:function(){return 'visible';},configurable:true});}catch(e){}" +
+            "document.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);" +
+            "document.addEventListener('webkitvisibilitychange',function(e){e.stopImmediatePropagation();},true);" +
+            "window.addEventListener('visibilitychange',function(e){e.stopImmediatePropagation();},true);" +
+            "window.addEventListener('webkitvisibilitychange',function(e){e.stopImmediatePropagation();},true);" +
             "}catch(e){}})();"
         try {
             view.evaluateJavascript(js, null)
@@ -844,12 +875,30 @@ class CarWebPresentation(
         }
     }
 
-    /** 재생 중인 영상을 일시정지한다(오디오 포커스 상실·화면 중지 시). */
+    /** 재생 중인 영상을 일시정지한다(오디오 포커스 상실 시). */
     fun pauseVideo() {
         val wv = webView ?: return
         val js = "(function(){try{" +
             "var v=document.getElementsByTagName('video');" +
             "for(var i=0;i<v.length;i++){v[i].pause();}" +
+            "}catch(e){}})();"
+        try {
+            wv.evaluateJavascript(js, null)
+        } catch (e: RuntimeException) {
+        }
+    }
+
+    /**
+     * v1.5.0: 오디오 포커스가 돌아왔을 때(전화 종료 등) 일시정지된 영상을 이어서 재생한다.
+     * 사용자가 직접 멈춘 영상이 아니면 재생을 시도하고, 브라우저가 거부하면 조용히 넘어간다.
+     */
+    fun resumeVideo() {
+        val wv = webView ?: return
+        val js = "(function(){try{" +
+            "var v=document.getElementsByTagName('video');" +
+            "for(var i=0;i<v.length;i++){" +
+            "if(v[i].paused){var p=v[i].play();if(p&&p.catch){p.catch(function(){});}}" +
+            "}" +
             "}catch(e){}})();"
         try {
             wv.evaluateJavascript(js, null)

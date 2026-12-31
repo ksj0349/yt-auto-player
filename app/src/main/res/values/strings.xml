@@ -65,4 +65,15 @@
     <string name="car_mode_navigation_desc">차량 화면 단독 실행 (기존 방식)</string>
     <string name="car_mode_hint">모드를 바꾸면 차량(Android Auto)을 다시 연결해야 적용됩니다.</string>
     <string name="car_mode_restart_notice">차량(Android Auto)을 다시 연결하면 적용됩니다.</string>
+
+    <!-- 백그라운드 재생 (v1.5.0) -->
+    <string name="notif_channel_name">백그라운드 재생</string>
+    <string name="notif_channel_desc">차량 화면을 떠나도 유튜브 소리가 계속 재생되고 있을 때 표시됩니다.</string>
+    <string name="notif_playing_title">유튜브 백그라운드 재생 중</string>
+    <string name="notif_playing_text">차량 화면을 닫아도 소리가 계속 재생됩니다 · 종료하려면 누르기</string>
+    <string name="notif_action_stop">종료</string>
+    <string name="main_bg_title">백그라운드 재생 중</string>
+    <string name="main_bg_desc">차량 화면이 닫혀도 유튜브 소리가 백그라운드에서 계속 재생 중입니다.</string>
+    <string name="main_bg_stop">백그라운드 재생 중지</string>
+    <string name="main_bg_stopped_toast">백그라운드 재생을 중지했습니다.</string>
 </resources>

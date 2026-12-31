@@ -1,14 +1,7 @@
 package com.ksj.ytautoplayer.car
 
-import android.content.Context
 import android.content.Intent
 import android.graphics.Rect
-import android.hardware.display.DisplayManager
-import android.hardware.display.VirtualDisplay
-import android.media.AudioAttributes
-import android.media.AudioFocusRequest
-import android.media.AudioManager
-import android.view.Surface
 import androidx.car.app.AppManager
 import androidx.car.app.CarContext
 import androidx.car.app.Screen
@@ -24,7 +17,6 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.LifecycleOwner
 import com.ksj.ytautoplayer.R
-import com.ksj.ytautoplayer.player.YoutubeUrlParser
 
 /** 차량 화면 세션. 화면 하나만 쓰므로 Screen을 바로 돌려준다. */
 class CarSession : Session() {
@@ -35,11 +27,14 @@ class CarSession : Session() {
 /**
  * 차량 화면에 m.youtube.com 웹뷰를 띄우는 화면.
  *
- * 구조:
+ * 구조(v1.5.0):
  *  - NavigationTemplate + SurfaceCallback으로 차량 호스트가 준 Surface를 받는다.
- *  - 그 Surface를 출력 대상으로 VirtualDisplay를 만들고, 그 가상 디스플레이 위에
- *    Presentation(CarWebPresentation)으로 WebView를 띄운다.
- *  - 차량 터치·스크롤·버튼은 Presentation의 WebView로 전달한다.
+ *  - VirtualDisplay·Presentation·WebView 는 [CarWebHolder] 가 프로세스 싱글턴으로 소유·보존한다.
+ *    이 Screen 은 차량 호스트와의 창구일 뿐이며, 다른 앱 전환·앱서랍·후방카메라로 인한
+ *    ON_STOP / onSurfaceDestroyed / ON_DESTROY 에서 WebView 를 파괴하거나 영상을 일시정지하지 않는다.
+ *    (오디오 포커스와 포그라운드 알림은 [CarPlaybackService] 가 맡는다.)
+ *  - 화면이 다시 붙으면 CarWebHolder 가 살아 있는 VirtualDisplay 에 새 Surface 만 갈아 끼워
+ *    리프레쉬 없이 보던 시점부터 이어서 보여 준다.
  *
  * NavigationTemplate은 Android Auto가 지도·영상 같은 사용자 Surface를 그릴 수 있게 허용하는
  * 템플릿이며, 매니페스트에 NAVIGATION_TEMPLATES·ACCESS_SURFACE 권한과
@@ -59,53 +54,41 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
         null
     }
 
-    private var virtualDisplay: VirtualDisplay? = null
-    private var presentation: CarWebPresentation? = null
-    private var currentSurface: Surface? = null
-    private var displayWidth = 0
-    private var displayHeight = 0
-    private var displayDpi = 0
-    private var visibleArea: Rect? = null
-    private var stableArea: Rect? = null
-    private var presentationError: String? = null
-
-    private var audioFocusRequest: AudioFocusRequest? = null
-    private val audioFocusListener = AudioManager.OnAudioFocusChangeListener { focusChange ->
-        if (focusChange == AudioManager.AUDIOFOCUS_LOSS ||
-            focusChange == AudioManager.AUDIOFOCUS_LOSS_TRANSIENT
-        ) {
-            presentation?.pauseVideo()
-        }
-    }
+    /** 이 화면에서 발생한 오류(WebView·가상 디스플레이 생성 오류는 CarWebHolder.error 로 들어온다). */
+    private var screenError: String? = null
 
     init {
+        CarWebHolder.attachScreen(this)
         try {
             val manager = appManager
             if (manager == null) {
-                presentationError = carContext.getString(R.string.car_error_no_app_manager)
+                screenError = carContext.getString(R.string.car_error_no_app_manager)
             } else {
                 manager.setSurfaceCallback(this)
             }
         } catch (e: RuntimeException) {
-            presentationError = describeError(e)
+            screenError = describeError(e)
         }
 
         lifecycle.addObserver(object : LifecycleEventObserver {
             override fun onStateChanged(source: LifecycleOwner, event: Lifecycle.Event) {
                 when (event) {
                     Lifecycle.Event.ON_START -> {
-                        if (presentation != null) requestAudioFocus()
+                        // 화면이 실제로 보이는 동안 포그라운드 서비스(백그라운드 재생)를 챙긴다.
+                        CarWebHolder.onScreenStarted()
                     }
                     Lifecycle.Event.ON_STOP -> {
-                        abandonAudioFocus()
-                        presentation?.pauseVideo()
+                        // v1.5.0: ON_STOP 에서 오디오 포커스를 버리거나 영상을 일시정지하지 않는다.
+                        // 네이버지도·앱서랍·후방카메라로 잠시 가려져도 소리는 계속 재생된다.
+                        CarWebHolder.onScreenStopped()
                     }
                     Lifecycle.Event.ON_DESTROY -> {
                         try {
                             appManager?.setSurfaceCallback(null)
                         } catch (e: RuntimeException) {
                         }
-                        releasePresentation()
+                        // WebView·Presentation·VirtualDisplay 는 파괴하지 않는다(CarWebHolder 가 보존).
+                        CarWebHolder.detachScreen(this@CarWebScreen)
                     }
                     else -> Unit
                 }
@@ -117,7 +100,7 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
 
     override fun onGetTemplate(): Template {
         return try {
-            val error = presentationError
+            val error = screenError ?: CarWebHolder.error
             if (error != null) buildErrorTemplate(error) else buildNavigationTemplate()
         } catch (e: RuntimeException) {
             // 템플릿 검증 예외가 onGetTemplate 밖으로 나가면 차량 화면이
@@ -176,18 +159,16 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
     }
 
     private fun retryAfterError() {
-        presentationError = null
-        if (presentation == null) {
-            if (currentSurface == null) {
-                // 표면이 아직 없다면 콜백을 다시 등록해 호스트가 표면을 다시 보내도록 유도한다.
-                try {
-                    appManager?.setSurfaceCallback(null)
-                    appManager?.setSurfaceCallback(this)
-                } catch (e: RuntimeException) {
-                    presentationError = describeError(e)
-                }
-            } else {
-                createPresentation()
+        screenError = null
+        CarWebHolder.clearError()
+        if (!CarWebHolder.isActive) {
+            // 표면을 다시 등록해 호스트가 표면을 다시 보내도록 유도한다.
+            // (VirtualDisplay·Presentation 이 살아 있으면 onSurfaceAvailable 이 이어받는다.)
+            try {
+                appManager?.setSurfaceCallback(null)
+                appManager?.setSurfaceCallback(this)
+            } catch (e: RuntimeException) {
+                screenError = describeError(e)
             }
         }
         try {
@@ -199,255 +180,36 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
     // ------------------------------------------------------------- Surface 수신
 
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
-        val surface = surfaceContainer.surface
-        val previous = currentSurface
-
-        if (surface == null || !surface.isValid ||
-            surfaceContainer.width <= 0 || surfaceContainer.height <= 0 || surfaceContainer.dpi <= 0
-        ) {
-            releasePresentation(releaseSurface = previous != null)
-            if (surface != null) releaseSurfaceSafely(surface)
-            currentSurface = null
-            displayWidth = 0
-            displayHeight = 0
-            displayDpi = 0
-            return
-        }
-
-        // v1.4.1: 크기·dpi가 그대로이고 Surface 인스턴스만 바뀐 경우(분할화면 전환 등)에는
-        // VirtualDisplay·WebView를 새로 만들지 않고 출력 Surface만 교체한다.
-        // 매번 WebView를 부수면 로딩이 끊기고 회색 화면으로 남기 쉽다.
-        val display = virtualDisplay
-        val sameGeometry = display != null && presentation != null &&
-            surfaceContainer.width == displayWidth &&
-            surfaceContainer.height == displayHeight &&
-            surfaceContainer.dpi == displayDpi
-        if (sameGeometry) {
-            var reused = true
-            if (previous !== surface && display != null) {
-                reused = try {
-                    display.setSurface(surface)
-                    true
-                } catch (e: RuntimeException) {
-                    false
-                }
-            }
-            if (reused) {
-                currentSurface = surface
-                if (previous != null && previous !== surface) releaseSurfaceSafely(previous)
-                presentation?.ensureActive()
-                applySafeArea()
-                return
+        CarWebHolder.bind(carContext)
+        val error = CarWebHolder.onSurfaceAvailable(surfaceContainer)
+        val changed = error != null || screenError != null
+        screenError = error
+        if (changed) {
+            try {
+                invalidate()
+            } catch (e: RuntimeException) {
             }
         }
-
-        // 이전 표면·가상 디스플레이·웹뷰를 정리한다(같은 Surface 인스턴스면 Surface 자체는 유지).
-        releasePresentation(releaseSurface = previous != null && previous !== surface)
-
-        currentSurface = surface
-        displayWidth = surfaceContainer.width
-        displayHeight = surfaceContainer.height
-        displayDpi = surfaceContainer.dpi
-        visibleArea = null
-        stableArea = null
-        presentationError = null
-        createPresentation()
     }
 
     override fun onVisibleAreaChanged(visibleArea: Rect) {
-        this.visibleArea = Rect(visibleArea)
-        applySafeArea()
-        presentation?.ensureActive()
+        CarWebHolder.onVisibleAreaChanged(visibleArea)
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {
-        this.stableArea = Rect(stableArea)
-        applySafeArea()
-        presentation?.ensureActive()
+        CarWebHolder.onStableAreaChanged(stableArea)
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
-        val destroyed = surfaceContainer.surface
-        val held = currentSurface
-        releasePresentation(releaseSurface = false)
-        currentSurface = null
-        displayWidth = 0
-        displayHeight = 0
-        displayDpi = 0
-        visibleArea = null
-        stableArea = null
-        if (held != null) releaseSurfaceSafely(held)
-        if (destroyed != null && destroyed !== held) releaseSurfaceSafely(destroyed)
+        // v1.5.0: 화면 표면만 떼어 낸다. Presentation·WebView 파괴·pauseVideo 는 없다.
+        CarWebHolder.onSurfaceDestroyed()
     }
 
     override fun onClick(x: Float, y: Float) {
-        presentation?.tap(x, y)
+        CarWebHolder.tap(x, y)
     }
 
     override fun onScroll(distanceX: Float, distanceY: Float) {
-        presentation?.scrollBy(distanceX, distanceY)
-    }
-
-    // ------------------------------------------------------- VirtualDisplay/Presentation
-
-    private fun createPresentation() {
-        val surface = currentSurface ?: return
-        val width = displayWidth
-        val height = displayHeight
-        val dpi = displayDpi
-        if (!surface.isValid || width <= 0 || height <= 0 || dpi <= 0) return
-        try {
-            val displayManager = carContext.getSystemService(Context.DISPLAY_SERVICE) as? DisplayManager
-                ?: throw IllegalStateException(carContext.getString(R.string.car_error_no_display_manager))
-            val flags = DisplayManager.VIRTUAL_DISPLAY_FLAG_OWN_CONTENT_ONLY or
-                DisplayManager.VIRTUAL_DISPLAY_FLAG_PRESENTATION
-            val display = displayManager.createVirtualDisplay(
-                VIRTUAL_DISPLAY_NAME,
-                width,
-                height,
-                dpi,
-                surface,
-                flags
-            ) ?: throw IllegalStateException(carContext.getString(R.string.car_error_virtual_display))
-            virtualDisplay = display
-
-            val presentationDisplay = display.display
-                ?: throw IllegalStateException(carContext.getString(R.string.car_error_virtual_display))
-            val webPresentation = CarWebPresentation(
-                carContext = carContext,
-                display = presentationDisplay,
-                startUrl = YoutubeUrlParser.HOME_URL
-            )
-            // 오버레이 뒤로 버튼으로 웹뷰 히스토리를 다 되돌렸으면 차량 화면을 닫는다.
-            webPresentation.onExitRequested = { finish() }
-            presentation = webPresentation
-            presentationError = null
-            webPresentation.show()
-            webPresentation.ensureActive()
-            requestAudioFocus()
-            applySafeArea()
-        } catch (e: RuntimeException) {
-            presentationError = describeError(e)
-            releasePresentation(releaseSurface = false)
-            // 템플릿을 다시 요청받아 에러 원인을 MessageTemplate로 보여 준다.
-            try {
-                invalidate()
-            } catch (e2: RuntimeException) {
-            }
-        }
-    }
-
-    private fun releasePresentation(releaseSurface: Boolean = true) {
-        abandonAudioFocus()
-        val current = presentation
-        presentation = null
-        try {
-            current?.release()
-        } catch (e: RuntimeException) {
-        }
-        val display = virtualDisplay
-        virtualDisplay = null
-        try {
-            display?.release()
-        } catch (e: RuntimeException) {
-        }
-        if (releaseSurface) {
-            val surface = currentSurface
-            currentSurface = null
-            if (surface != null) releaseSurfaceSafely(surface)
-        }
-    }
-
-    private fun releaseSurfaceSafely(surface: Surface) {
-        try {
-            surface.release()
-        } catch (e: RuntimeException) {
-        }
-    }
-
-    // ------------------------------------------------------------------ 안전 영역
-
-    /**
-     * v1.3.0: 상단·좌우 여백은 두지 않는다(풀블리드).
-     * - v1.2.0은 visibleArea와 stableArea를 교집합해 상단 액션 스트립 높이만큼 루트를 패딩했다.
-     *   Android Auto가 액션 스트립을 숨겨도 stableArea는 늘 작은 사각형으로 남기 때문에
-     *   영상이 계속 작아 보였다.
-     * - 이제 WebView는 Surface 전체를 채우고, 하단 작업표시줄(시스템 바)이 가리는 높이만 패딩한다.
-     *   상단 아이콘은 CarWebPresentation의 오버레이 버튼이 4초 뒤 스스로 사라졌다가 터치하면 나타난다.
-     */
-    private fun applySafeArea() {
-        val current = presentation ?: return
-        val w = displayWidth
-        val h = displayHeight
-        if (w <= 0 || h <= 0) return
-        current.setBottomInset(bottomInsetFor(w, h))
-    }
-
-    /** visibleArea·stableArea 중 유효한 사각형의 아래 끝을 기준으로 하단 여백만 계산한다. */
-    private fun bottomInsetFor(w: Int, h: Int): Int {
-        val minHeight = (h * MIN_VISIBLE_FRACTION).toInt()
-        var lowest = h
-        var found = false
-        for (rect in listOfNotNull(visibleArea, stableArea)) {
-            val clamped = clampRect(rect, w, h) ?: continue
-            // 호스트가 비정상적으로 작은 영역을 보내면 그 사각형은 무시한다.
-            if (clamped.height() < minHeight) continue
-            if (!found || clamped.bottom < lowest) {
-                lowest = clamped.bottom
-                found = true
-            }
-        }
-        if (!found) return 0
-        val inset = (h - lowest).coerceAtLeast(0)
-        return if (inset > (h * MAX_BOTTOM_INSET_FRACTION).toInt()) 0 else inset
-    }
-
-    private fun clampRect(source: Rect, w: Int, h: Int): Rect? {
-        val clamped = Rect(
-            source.left.coerceIn(0, w),
-            source.top.coerceIn(0, h),
-            source.right.coerceIn(0, w),
-            source.bottom.coerceIn(0, h)
-        )
-        return if (clamped.width() > 0 && clamped.height() > 0) clamped else null
-    }
-
-    // ------------------------------------------------------------------ 오디오 포커스
-
-    private fun requestAudioFocus() {
-        if (audioFocusRequest != null) return
-        try {
-            val audioManager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager ?: return
-            val attributes = AudioAttributes.Builder()
-                .setUsage(AudioAttributes.USAGE_MEDIA)
-                .setContentType(AudioAttributes.CONTENT_TYPE_MOVIE)
-                .build()
-            val request = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN)
-                .setAudioAttributes(attributes)
-                .setWillPauseWhenDucked(false)
-                .setOnAudioFocusChangeListener(audioFocusListener)
-                .build()
-            audioManager.requestAudioFocus(request)
-            audioFocusRequest = request
-        } catch (e: RuntimeException) {
-            // 오디오 포커스를 받지 못해도 화면과 재생은 계속 시도한다.
-            audioFocusRequest = null
-        }
-    }
-
-    private fun abandonAudioFocus() {
-        val request = audioFocusRequest ?: return
-        audioFocusRequest = null
-        try {
-            val audioManager = carContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
-            audioManager?.abandonAudioFocusRequest(request)
-        } catch (e: RuntimeException) {
-        }
-    }
-
-    companion object {
-        private const val VIRTUAL_DISPLAY_NAME = "yt-auto-player-car"
-        private const val MIN_VISIBLE_FRACTION = 0.4f
-        private const val MAX_BOTTOM_INSET_FRACTION = 0.35f
+        CarWebHolder.scrollBy(distanceX, distanceY)
     }
 }

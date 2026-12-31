@@ -5,6 +5,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
 
+    <!-- v1.5.0: 차량 화면을 떠나도 백그라운드 오디오를 계속 재생하기 위한 포그라운드 서비스(mediaPlayback) -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <!-- Android 13+: 백그라운드 재생 알림 표시용. 거부돼도 앱은 정상 동작한다. -->
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- NavigationTemplate의 Surface를 받아 VirtualDisplay로 웹뷰를 그리는 데 필요하다. WEATHER/NAVIGATION 두 서비스가 같이 쓴다. -->
     <uses-permission android:name="androidx.car.app.ACCESS_SURFACE" />
     <uses-permission android:name="androidx.car.app.NAVIGATION_TEMPLATES" />
@@ -100,6 +107,15 @@
                 android:name="androidx.car.app.minCarApiLevel"
                 android:value="5" />
         </service>
+
+        <!--
+            v1.5.0: 백그라운드 재생(오디오 연속 재생) 포그라운드 서비스 + 오디오 포커스 관리자.
+            앱 프로세스 안에서만 쓰고(exported=false), 알림의 '종료' 버튼·폰 앱 버튼으로 완전 종료한다.
+        -->
+        <service
+            android:name=".car.CarPlaybackService"
+            android:exported="false"
+            android:foregroundServiceType="mediaPlayback" />
 
         <!-- 차량 화면의 버튼을 폰 플레이어로 전달하는 내부 전용 리시버 -->
         <receiver
