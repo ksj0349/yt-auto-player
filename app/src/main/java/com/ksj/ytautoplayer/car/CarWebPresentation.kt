@@ -189,21 +189,6 @@ class CarWebPresentation(
                 overlayHandler.postDelayed(pageWatchdogRunnable, PAGE_STALL_DELAY_MS)
             }
 
-            override fun onProgressChanged(view: WebView, newProgress: Int) {
-                super.onProgressChanged(view, newProgress)
-                loadProgress = newProgress
-                if (newProgress >= 80) {
-                    try {
-                        view.postInvalidate()
-                    } catch (e: RuntimeException) {
-                    }
-                }
-                if (newProgress >= 100 && !mainFrameError) {
-                    overlayHandler.removeCallbacks(pageWatchdogRunnable)
-                    hideBadge()
-                }
-            }
-
             override fun onReceivedError(
                 view: WebView,
                 request: WebResourceRequest,
@@ -262,6 +247,21 @@ class CarWebPresentation(
         }
 
         wv.webChromeClient = object : WebChromeClient() {
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                loadProgress = newProgress
+                if (newProgress >= 80) {
+                    try {
+                        view.postInvalidate()
+                    } catch (e: RuntimeException) {
+                    }
+                }
+                if (newProgress >= 100 && !mainFrameError) {
+                    overlayHandler.removeCallbacks(pageWatchdogRunnable)
+                    hideBadge()
+                }
+            }
+
             override fun onShowCustomView(view: View, callback: WebChromeClient.CustomViewCallback) {
                 if (customView != null) {
                     callback.onCustomViewHidden()
