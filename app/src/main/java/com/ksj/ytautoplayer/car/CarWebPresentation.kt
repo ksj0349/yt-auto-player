@@ -3,6 +3,7 @@ package com.ksj.ytautoplayer.car
 import android.annotation.SuppressLint
 import android.app.Presentation
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
 import android.graphics.drawable.ColorDrawable
@@ -22,19 +23,20 @@ import android.view.Window
 import android.view.WindowManager
 import android.webkit.CookieManager
 import android.webkit.PermissionRequest
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceError
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.TextView
 import androidx.car.app.CarContext
 import androidx.core.view.WindowCompat
-import androidx.webkit.WebSettingsCompat
-import androidx.webkit.WebViewFeature
 import com.ksj.ytautoplayer.PlayerActivity
 import com.ksj.ytautoplayer.R
 import com.ksj.ytautoplayer.player.YoutubeUrlParser
@@ -53,6 +55,15 @@ import com.ksj.ytautoplayer.player.YoutubeUrlParser
  * - 오버레이가 숨겨진 상태에서 화면을 터치하면 오버레이만 다시 보여 주고(첫 터치는 웹뷰로 넘기지 않음),
  *   오버레이가 보이는 상태에서 버튼을 누르면 뒤로/홈/새로고침을 실행한다.
  *   버튼 바깥을 누르면 기존처럼 웹뷰로 탭을 전달하고 4초 타이머를 다시 시작한다.
+ *
+ * v1.4.1 웹뷰 회색 화면 수정:
+ * - Coolwalk 분할(WEATHER) 화면에서 웹뷰가 회색 스켈레톤에서 멈추던 문제를 막기 위해
+ *   WebView 타이머/라이프사이클(onResume·resumeTimers)과 프레임 갱신(postInvalidate)을
+ *   생성 직후·onStart·Surface 재연결 시점마다 보장한다.
+ * - 강제 다크 보정(algorithmic darkening)을 끄고 하드웨어 레이어를 명시한다.
+ * - 렌더러 프로세스가 죽으면(onRenderProcessGone) WebView를 새로 만들어 다시 불러온다.
+ * - 로드 오류·지연 시 화면 중앙의 반투명 상태 배지로 원인(오류 코드·URL·progress)을
+ *   보여 주고, 배지를 탭하면 다시 불러온다. 정상 로드되면 배지는 스스로 사라진다.
  */
 class CarWebPresentation(
     carContext: CarContext,
@@ -69,8 +80,15 @@ class CarWebPresentation(
     private var btnHome: ImageView? = null
     private var btnRefresh: ImageView? = null
     private var overlayVisible = false
+    private var badge: TextView? = null
+    private var badgeShowing = false
+    private var loadProgress = 0
+    private var mainFrameError = false
+    private var rendererRestartScheduled = false
     private val overlayHandler = Handler(Looper.getMainLooper())
     private val hideOverlayRunnable = Runnable { hideOverlay() }
+    private val badgeHideRunnable = Runnable { hideBadge() }
+    private val pageWatchdogRunnable = Runnable { checkPageStalled() }
     private var scrollAccX = 0f
     private var scrollAccY = 0f
 
@@ -106,12 +124,15 @@ class CarWebPresentation(
         root = frame
         setupWebView(frame)
         setupOverlay(frame)
+        setupBadge(frame)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun setupWebView(frame: FrameLayout) {
         val wv = WebView(context)
         wv.setBackgroundColor(Color.BLACK)
+        // 가상 디스플레이(Presentation) 위에서도 프레임이 확실히 합성되도록 하드웨어 레이어를 명시한다.
+        wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)
         wv.overScrollMode = View.OVER_SCROLL_NEVER
         wv.isVerticalScrollBarEnabled = false
         wv.isHorizontalScrollBarEnabled = false
@@ -140,23 +161,47 @@ class CarWebPresentation(
         // Pixel 6 고정 UA 없이 폰 웹뷰의 실제 기본 UA(Chrome 버전, wv 토큰 제거)를 쓴다.
         settings.setUserAgentString(mobileUserAgent(context))
 
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            try {
-                WebSettingsCompat.setAlgorithmicDarkeningAllowed(settings, true)
-            } catch (e: RuntimeException) {
-                // 다크 보정은 지원하지 않으면 건너뛴다.
-            }
-        }
+        // v1.4.1: 유튜브 모바일은 자체 다크 모드를 쓴다. 강제 다크 보정(algorithmic darkening)을
+        // 켜면 밝은 로딩 스켈레톤이 회색 덩어리로 왜곡될 수 있어 쓰지 않는다.
 
         wv.webViewClient = object : WebViewClient() {
             override fun shouldOverrideUrlLoading(view: WebView, request: WebResourceRequest): Boolean =
                 handleExternalUrl(request.url.toString())
+
+            override fun onPageStarted(view: WebView, url: String?, favicon: Bitmap?) {
+                super.onPageStarted(view, url, favicon)
+                mainFrameError = false
+                loadProgress = 0
+            }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
                 // 로그인·시청 기록 쿠키를 이 시점에 디스크로 내린다.
                 flushCookies()
                 injectPlayerTweaks(view)
+                // 가상 디스플레이 프레임 갱신을 보장한다.
+                try {
+                    view.postInvalidate()
+                } catch (e: RuntimeException) {
+                }
+                // onPageFinished 뒤 10초 안에 progress 가 100 에 못 미치면 상태 배지로 알린다.
+                overlayHandler.removeCallbacks(pageWatchdogRunnable)
+                overlayHandler.postDelayed(pageWatchdogRunnable, PAGE_STALL_DELAY_MS)
+            }
+
+            override fun onProgressChanged(view: WebView, newProgress: Int) {
+                super.onProgressChanged(view, newProgress)
+                loadProgress = newProgress
+                if (newProgress >= 80) {
+                    try {
+                        view.postInvalidate()
+                    } catch (e: RuntimeException) {
+                    }
+                }
+                if (newProgress >= 100 && !mainFrameError) {
+                    overlayHandler.removeCallbacks(pageWatchdogRunnable)
+                    hideBadge()
+                }
             }
 
             override fun onReceivedError(
@@ -165,7 +210,54 @@ class CarWebPresentation(
                 error: WebResourceError?
             ) {
                 super.onReceivedError(view, request, error)
-                // 로드 실패 시 웹뷰의 기본 오류 화면이 남는다.
+                if (!request.isForMainFrame) return
+                mainFrameError = true
+                overlayHandler.removeCallbacks(pageWatchdogRunnable)
+                val code = error?.errorCode
+                val desc = error?.description?.toString().orEmpty()
+                val detail = listOfNotNull(
+                    code?.let { "$it" },
+                    desc.takeIf { it.isNotBlank() }
+                ).joinToString(" ")
+                showBadge(
+                    "로딩 오류: ${detail.ifBlank { "알 수 없음" }}\n" +
+                        "${shortUrl(request.url.toString())}\n탭하여 다시 시도"
+                )
+            }
+
+            override fun onReceivedHttpError(
+                view: WebView,
+                request: WebResourceRequest,
+                errorResponse: WebResourceResponse?
+            ) {
+                super.onReceivedHttpError(view, request, errorResponse)
+                if (!request.isForMainFrame) return
+                val status = errorResponse?.statusCode ?: 0
+                if (status < 400) return
+                mainFrameError = true
+                overlayHandler.removeCallbacks(pageWatchdogRunnable)
+                showBadge(
+                    "HTTP 오류 $status\n" +
+                        "${shortUrl(request.url.toString())}\n탭하여 다시 시도"
+                )
+            }
+
+            override fun onRenderProcessGone(
+                view: WebView,
+                detail: RenderProcessGoneDetail?
+            ): Boolean {
+                if (view !== webView) {
+                    // 이미 교체한 이전 WebView 의 콜백이면 정리만 하고 처리한 것으로 본다.
+                    cleanupWebView(view)
+                    return true
+                }
+                val crashed = try {
+                    detail?.didCrash() ?: false
+                } catch (e: RuntimeException) {
+                    false
+                }
+                scheduleRecreateWebView(if (crashed) "렌더러 크래시 — 다시 여는 중…" else "렌더러 재시작 — 다시 여는 중…")
+                return true
             }
         }
 
@@ -209,15 +301,184 @@ class CarWebPresentation(
             ): Boolean = false
         }
 
+        // 오버레이·배지 아래에 넣는다(재생성 때도 순서 유지).
+        val insertIndex = overlay?.let { frame.indexOfChild(it) }?.takeIf { it >= 0 }
+            ?: frame.childCount
         frame.addView(
             wv,
+            insertIndex,
             FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.MATCH_PARENT
             )
         )
         webView = wv
+        loadProgress = 0
+        mainFrameError = false
         wv.loadUrl(startUrl)
+        // pauseTimers() 는 프로세스 전역이라 다른 화면/웹뷰가 멈춰 있을 수 있다. 새 웹뷰는 바로 재개한다.
+        try {
+            wv.onResume()
+            wv.resumeTimers()
+        } catch (e: RuntimeException) {
+        }
+        overlayHandler.removeCallbacks(pageWatchdogRunnable)
+        overlayHandler.postDelayed(pageWatchdogRunnable, INITIAL_LOAD_TIMEOUT_MS)
+    }
+
+    // ------------------------------------------------------------------ 상태 배지
+
+    private fun setupBadge(frame: FrameLayout) {
+        val view = TextView(context)
+        view.setTextColor(Color.WHITE)
+        view.textSize = BADGE_TEXT_SP
+        view.gravity = Gravity.CENTER
+        view.maxWidth = dp(BADGE_MAX_WIDTH_DP)
+        val padH = dp(14)
+        val padV = dp(10)
+        view.setPadding(padH, padV, padH, padV)
+        view.background = GradientDrawable().apply {
+            shape = GradientDrawable.RECTANGLE
+            cornerRadius = dp(14).toFloat()
+            setColor(BADGE_BACKGROUND)
+            setStroke(dp(1).coerceAtLeast(1), BADGE_STROKE)
+        }
+        view.visibility = View.GONE
+        view.isClickable = true
+        view.isFocusable = false
+        view.setOnClickListener { retryFromBadge() }
+        val params = FrameLayout.LayoutParams(
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            ViewGroup.LayoutParams.WRAP_CONTENT,
+            Gravity.CENTER
+        )
+        frame.addView(view, params)
+        badge = view
+        badgeShowing = false
+    }
+
+    /** 화면 중앙에 작고 반투명한 상태 배지를 보여 준다. autoHideMs 가 있으면 잠시 뒤 자동 숨김. */
+    private fun showBadge(message: String, autoHideMs: Long? = null) {
+        val view = badge ?: return
+        overlayHandler.removeCallbacks(badgeHideRunnable)
+        view.animate().cancel()
+        view.text = message
+        view.alpha = 1f
+        view.visibility = View.VISIBLE
+        badgeShowing = true
+        if (autoHideMs != null) {
+            overlayHandler.postDelayed(badgeHideRunnable, autoHideMs)
+        }
+    }
+
+    private fun hideBadge() {
+        overlayHandler.removeCallbacks(badgeHideRunnable)
+        if (!badgeShowing) return
+        badgeShowing = false
+        val view = badge ?: return
+        if (view.visibility != View.VISIBLE) return
+        view.animate().cancel()
+        view.animate()
+            .alpha(0f)
+            .setDuration(BADGE_FADE_MS)
+            .withEndAction {
+                if (!badgeShowing) {
+                    view.visibility = View.GONE
+                    view.alpha = 1f
+                }
+            }
+            .start()
+    }
+
+    /** 배지가 보이는 동안 배지 영역을 탭하면 다시 불러온다. */
+    private fun badgeHit(x: Float, y: Float): Boolean {
+        val frame = root ?: return false
+        val view = badge ?: return false
+        if (!badgeShowing || view.visibility != View.VISIBLE) return false
+        if (view.width <= 0 || view.height <= 0) return false
+        val rect = Rect(0, 0, view.width, view.height)
+        return try {
+            frame.offsetDescendantRectToMyCoords(view, rect)
+            rect.inset(-dp(BADGE_HIT_SLOP_DP), -dp(BADGE_HIT_SLOP_DP))
+            rect.contains(x.toInt(), y.toInt())
+        } catch (e: RuntimeException) {
+            false
+        }
+    }
+
+    /** 초기 로드·onPageFinished 이후 progress 가 100 에 못 미치면 원인 한 줄을 배지로 보여 준다. */
+    private fun checkPageStalled() {
+        val wv = webView ?: return
+        if (mainFrameError || loadProgress >= 100) return
+        val url = try {
+            shortUrl(wv.url ?: startUrl)
+        } catch (e: RuntimeException) {
+            shortUrl(startUrl)
+        }
+        showBadge(
+            "로딩 멈춤: ${loadProgress}% · $url\n탭하여 다시 시도",
+            STALL_BADGE_AUTO_HIDE_MS
+        )
+    }
+
+    private fun shortUrl(url: String): String {
+        val trimmed = url.removePrefix("https://").removePrefix("http://")
+        return if (trimmed.length > 48) trimmed.take(46) + "…" else trimmed
+    }
+
+    private fun retryFromBadge() {
+        reload()
+    }
+
+    /** 렌더러가 죽었을 때 기존 웹뷰를 정리하고 새 WebView 로 다시 만든다. */
+    private fun scheduleRecreateWebView(message: String) {
+        if (rendererRestartScheduled) return
+        rendererRestartScheduled = true
+        overlayHandler.post {
+            rendererRestartScheduled = false
+            recreateWebView(message)
+        }
+    }
+
+    private fun recreateWebView(message: String) {
+        val frame = root ?: return
+        overlayHandler.removeCallbacks(pageWatchdogRunnable)
+        if (customView != null) hideCustomView()
+        val old = webView
+        webView = null
+        if (old != null) cleanupWebView(old)
+        setupWebView(frame)
+        showBadge(message)
+    }
+
+    private fun cleanupWebView(old: WebView) {
+        try {
+            root?.removeView(old)
+        } catch (e: RuntimeException) {
+        }
+        try {
+            old.stopLoading()
+        } catch (e: RuntimeException) {
+        }
+        try {
+            old.destroy()
+        } catch (e: RuntimeException) {
+        }
+    }
+
+    /** 차량 화면이 다시 보이거나 Surface 가 다시 붙을 때 웹뷰 타이머와 프레임 갱신을 보장한다. */
+    fun ensureActive() {
+        val wv = webView ?: return
+        try {
+            wv.onResume()
+            wv.resumeTimers()
+            wv.postInvalidate()
+        } catch (e: RuntimeException) {
+        }
+        try {
+            root?.invalidate()
+        } catch (e: RuntimeException) {
+        }
     }
 
     // ------------------------------------------------------------------ 오버레이 바
@@ -455,6 +716,10 @@ class CarWebPresentation(
      *    버튼 바깥이면 웹뷰로 탭을 전달한다. 두 경우 모두 4초 타이머를 다시 시작한다.
      */
     fun tap(x: Float, y: Float) {
+        if (badgeHit(x, y)) {
+            retryFromBadge()
+            return
+        }
         if (overlay != null && !overlayVisible) {
             showOverlay()
             return
@@ -512,15 +777,39 @@ class CarWebPresentation(
     // --------------------------------------------------------------- 차량 버튼 동작
 
     fun reload() {
+        val wv = webView
+        if (wv == null) {
+            recreateWebView("다시 불러오는 중…")
+            return
+        }
+        overlayHandler.removeCallbacks(pageWatchdogRunnable)
+        mainFrameError = false
+        loadProgress = 0
         try {
-            webView?.reload()
+            wv.stopLoading()
+            wv.onResume()
+            wv.resumeTimers()
+            val target = wv.url?.takeIf { it.isNotBlank() } ?: startUrl
+            wv.loadUrl(target)
+            wv.postInvalidate()
+            showBadge("다시 불러오는 중…")
+            overlayHandler.postDelayed(pageWatchdogRunnable, INITIAL_LOAD_TIMEOUT_MS)
         } catch (e: RuntimeException) {
+            recreateWebView("다시 불러오는 중…")
         }
     }
 
     fun goHome() {
+        val wv = webView ?: return
         try {
-            webView?.loadUrl(YoutubeUrlParser.HOME_URL)
+            overlayHandler.removeCallbacks(pageWatchdogRunnable)
+            mainFrameError = false
+            loadProgress = 0
+            hideBadge()
+            wv.onResume()
+            wv.resumeTimers()
+            wv.loadUrl(YoutubeUrlParser.HOME_URL)
+            overlayHandler.postDelayed(pageWatchdogRunnable, INITIAL_LOAD_TIMEOUT_MS)
         } catch (e: RuntimeException) {
         }
     }
@@ -540,7 +829,12 @@ class CarWebPresentation(
         val wv = webView ?: return false
         return try {
             if (wv.canGoBack()) {
+                overlayHandler.removeCallbacks(pageWatchdogRunnable)
+                mainFrameError = false
+                loadProgress = 0
+                hideBadge()
                 wv.goBack()
+                overlayHandler.postDelayed(pageWatchdogRunnable, INITIAL_LOAD_TIMEOUT_MS)
                 true
             } else {
                 false
@@ -576,6 +870,9 @@ class CarWebPresentation(
     /** Presentation을 닫고 웹뷰·쿠키를 정리한다. 여러 번 불러도 안전하다. */
     fun release() {
         overlayHandler.removeCallbacks(hideOverlayRunnable)
+        overlayHandler.removeCallbacks(badgeHideRunnable)
+        overlayHandler.removeCallbacks(pageWatchdogRunnable)
+        rendererRestartScheduled = false
         val wv = webView
         webView = null
         customView = null
@@ -584,6 +881,8 @@ class CarWebPresentation(
         btnBack = null
         btnHome = null
         btnRefresh = null
+        badge = null
+        badgeShowing = false
         overlayVisible = false
         scrollAccX = 0f
         scrollAccY = 0f
@@ -607,6 +906,8 @@ class CarWebPresentation(
 
     override fun onStart() {
         super.onStart()
+        // pauseTimers() 는 프로세스 전역이라, 화면이 다시 열리면 타이머와 렌더링을 반드시 재개한다.
+        ensureActive()
         // 화면이 열릴 때 오버레이를 보여 주고 4초 뒤 자동으로 숨긴다.
         showOverlay()
     }
@@ -620,6 +921,17 @@ class CarWebPresentation(
 
     companion object {
         private const val TAP_DURATION_MS = 60L
+
+        // 로드 감시·상태 배지 (v1.4.1)
+        private const val INITIAL_LOAD_TIMEOUT_MS = 15_000L
+        private const val PAGE_STALL_DELAY_MS = 10_000L
+        private const val STALL_BADGE_AUTO_HIDE_MS = 12_000L
+        private const val BADGE_FADE_MS = 250L
+        private const val BADGE_TEXT_SP = 13f
+        private const val BADGE_MAX_WIDTH_DP = 280
+        private const val BADGE_HIT_SLOP_DP = 6
+        private val BADGE_BACKGROUND = Color.argb(0xD0, 0x20, 0x20, 0x20)
+        private val BADGE_STROKE = Color.argb(0x66, 0xFF, 0xFF, 0xFF)
 
         // 오버레이 자동 숨김
         private const val OVERLAY_HIDE_DELAY_MS = 4_000L

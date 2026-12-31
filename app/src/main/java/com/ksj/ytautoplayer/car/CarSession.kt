@@ -201,12 +201,11 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
     override fun onSurfaceAvailable(surfaceContainer: SurfaceContainer) {
         val surface = surfaceContainer.surface
         val previous = currentSurface
-        // 이전 표면·가상 디스플레이·웹뷰를 정리한다(같은 Surface 인스턴스면 Surface 자체는 유지).
-        releasePresentation(releaseSurface = previous != null && previous !== surface)
 
         if (surface == null || !surface.isValid ||
             surfaceContainer.width <= 0 || surfaceContainer.height <= 0 || surfaceContainer.dpi <= 0
         ) {
+            releasePresentation(releaseSurface = previous != null)
             if (surface != null) releaseSurfaceSafely(surface)
             currentSurface = null
             displayWidth = 0
@@ -214,6 +213,36 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
             displayDpi = 0
             return
         }
+
+        // v1.4.1: 크기·dpi가 그대로이고 Surface 인스턴스만 바뀐 경우(분할화면 전환 등)에는
+        // VirtualDisplay·WebView를 새로 만들지 않고 출력 Surface만 교체한다.
+        // 매번 WebView를 부수면 로딩이 끊기고 회색 화면으로 남기 쉽다.
+        val display = virtualDisplay
+        val sameGeometry = display != null && presentation != null &&
+            surfaceContainer.width == displayWidth &&
+            surfaceContainer.height == displayHeight &&
+            surfaceContainer.dpi == displayDpi
+        if (sameGeometry) {
+            var reused = true
+            if (previous !== surface && display != null) {
+                reused = try {
+                    display.setSurface(surface)
+                    true
+                } catch (e: RuntimeException) {
+                    false
+                }
+            }
+            if (reused) {
+                currentSurface = surface
+                if (previous != null && previous !== surface) releaseSurfaceSafely(previous)
+                presentation?.ensureActive()
+                applySafeArea()
+                return
+            }
+        }
+
+        // 이전 표면·가상 디스플레이·웹뷰를 정리한다(같은 Surface 인스턴스면 Surface 자체는 유지).
+        releasePresentation(releaseSurface = previous != null && previous !== surface)
 
         currentSurface = surface
         displayWidth = surfaceContainer.width
@@ -228,11 +257,13 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
     override fun onVisibleAreaChanged(visibleArea: Rect) {
         this.visibleArea = Rect(visibleArea)
         applySafeArea()
+        presentation?.ensureActive()
     }
 
     override fun onStableAreaChanged(stableArea: Rect) {
         this.stableArea = Rect(stableArea)
         applySafeArea()
+        presentation?.ensureActive()
     }
 
     override fun onSurfaceDestroyed(surfaceContainer: SurfaceContainer) {
@@ -292,6 +323,7 @@ class CarWebScreen(carContext: CarContext) : Screen(carContext), SurfaceCallback
             presentation = webPresentation
             presentationError = null
             webPresentation.show()
+            webPresentation.ensureActive()
             requestAudioFocus()
             applySafeArea()
         } catch (e: RuntimeException) {

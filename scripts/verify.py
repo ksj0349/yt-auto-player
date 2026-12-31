@@ -538,6 +538,49 @@ def check_car_mode_switch() -> None:
 
 # ------------------------------------------------------------------------ Gradle
 
+def check_car_webview_recovery() -> None:
+    """v1.4.1 웹뷰 회색 화면 수정 검사(타이머·리드로우·렌더러 복구·상태 배지·Surface 재사용)."""
+    car_dir = JAVA_ROOT / "com" / "ksj" / "ytautoplayer" / "car"
+    session = car_dir / "CarSession.kt"
+    presentation = car_dir / "CarWebPresentation.kt"
+    if not session.exists() or not presentation.exists():
+        return
+    s = session.read_text(encoding="utf-8")
+    p = presentation.read_text(encoding="utf-8")
+
+    if "setAlgorithmicDarkeningAllowed" in p:
+        err("CarWebPresentation.kt: v1.4.1 부터 강제 다크 보정(setAlgorithmicDarkeningAllowed)을 쓰지 않습니다.")
+
+    p_checks = [
+        ("wv.onResume()", "웹뷰 onResume"),
+        ("wv.resumeTimers()", "웹뷰 resumeTimers"),
+        ("View.LAYER_TYPE_HARDWARE", "하드웨어 레이어 지정"),
+        ("postInvalidate()", "프레임 갱신 postInvalidate"),
+        ("onProgressChanged", "로드 progress 콜백"),
+        ("onReceivedHttpError", "HTTP 오류 콜백"),
+        ("onRenderProcessGone", "렌더러 종료 복구"),
+        ("recreateWebView", "웹뷰 재생성"),
+        ("showBadge", "상태 배지 표시"),
+        ("hideBadge", "상태 배지 자동 숨김"),
+        ("fun ensureActive(", "렌더링 재개 ensureActive"),
+        ("stopLoading()", "새로고침 stopLoading"),
+        ("wv.url", "새로고침 URL fallback"),
+        ("setUserAgentString(mobileUserAgent(context))", "모바일 UA 유지"),
+        ("setBackgroundColor(Color.BLACK)", "웹뷰 검은 배경 유지"),
+    ]
+    for needle, label in p_checks:
+        if needle not in p:
+            err(f"CarWebPresentation.kt: {label} 누락({needle})")
+
+    s_checks = [
+        (".setSurface(", "Surface 인스턴스 교체 재사용"),
+        ("ensureActive()", "Surface/영역 변경 시 렌더링 재개"),
+    ]
+    for needle, label in s_checks:
+        if needle not in s:
+            err(f"CarSession.kt: {label} 누락({needle})")
+
+
 def check_gradle() -> None:
     app_gradle = (APP / "build.gradle.kts").read_text(encoding="utf-8")
     expected = {
@@ -652,6 +695,7 @@ def main() -> int:
     check_manifest_classes(trees)
     check_car_screen()
     check_car_mode_switch()
+    check_car_webview_recovery()
     check_gradle()
     check_workflow()
 

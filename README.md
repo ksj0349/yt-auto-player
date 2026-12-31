@@ -157,6 +157,37 @@ Coolwalk 분할화면에서 네이버지도·티맵 옆에 나란히 뜨게 하�
 - `versionCode 8` · `versionName 1.4.0`. 서명은 기존 `keystore/ci-debug.p12` 그대로입니다.
 - 문제가 생기면 `app-debug-v1.3.0-backup.apk`로 되돌리면 됩니다.
 
+## 웹뷰 회색 화면 수정 (v1.4.1)
+
+v1.4.0 Coolwalk 분할(WEATHER) 화면에서 오버레이 버튼(← · 🏠 · ↻)은 뜨는데 웹뷰 영역만 회색
+스켈레톤 화면으로 멈추던 문제를 고쳤습니다. 분할 화면 배치·터치 콜백은 정상이었으므로,
+WebView 의 타이머/렌더링과 Surface 재사용을 보강했습니다.
+
+- **WebView 타이머·라이프사이클 보장** — `pauseTimers()` 는 프로세스 전역이라 다른 화면/웹뷰 때문에
+  타이머가 멈춰 있을 수 있습니다. `setupWebView` 직후와 `Presentation.onStart()`, `ensureActive()`
+  에서 매번 `wv.onResume()` + `wv.resumeTimers()` 를 호출합니다.
+- **프레임 갱신** — `onPageFinished` 와 `onProgressChanged(>= 80)` 에서 `wv.postInvalidate()` 로
+  가상 디스플레이 프레임 갱신을 보장합니다.
+- **강제 다크 보정 제거 + 하드웨어 레이어** — `WebSettingsCompat.setAlgorithmicDarkeningAllowed`
+  를 제거했습니다(유튜브 모바일이 이미 자체 다크 모드를 쓰고, 강제 다크닝이 밝은 로딩 스켈레톤을
+  회색 덩어리로 왜곡할 수 있음). `wv.setBackgroundColor(Color.BLACK)` 유지 +
+  `wv.setLayerType(View.LAYER_TYPE_HARDWARE, null)` 명시.
+- **렌더러 복구** — `onRenderProcessGone` 에서 기존 WebView 를 정리(`removeView`·`destroy`)하고
+  새 WebView 로 다시 만듭니다. 다른 WebView 의 콜백이면 정리만 하고 `true` 를 돌려줍니다.
+- **상태 배지** — 메인 프레임 `onReceivedError` / `onReceivedHttpError(>= 400)`, 또는
+  `onPageFinished` 후 10초(초기 로드는 15초) 안에 `progress < 100` 이면 화면 중앙에 작고 반투명한
+  배지로 `오류 코드·HTTP 상태·URL·progress` 와 “탭하여 다시 시도”를 보여 줍니다. 배지를 탭하면
+  다시 불러오고, `progress >= 100` 으로 정상 로드되면 스스로 사라집니다.
+- **새로고침(↻)** — `wv.stopLoading()` → `loadUrl(wv.url ?: startUrl)` 로 다시 불러오며
+  `onResume()`·`resumeTimers()` 를 함께 호출합니다. 로드 중에는 “다시 불러오는 중…” 배지를 띄웠다가
+  완료되면 숨깁니다.
+- **Surface 재사용 (`CarSession`)** — `onSurfaceAvailable` 에서 크기·dpi 가 그대로이고 Surface
+  인스턴스만 바뀐 경우(분할화면 전환 등) `virtualDisplay.setSurface(surface)` 로 출력 Surface 만
+  갈아 끼우고 WebView 는 다시 만들지 않습니다. `onSurfaceAvailable` / `onVisibleAreaChanged` /
+  `onStableAreaChanged` 때 `presentation?.ensureActive()` 로 렌더링을 유지합니다.
+- `versionCode 9` · `versionName 1.4.1`. 서명은 기존 `keystore/ci-debug.p12` 그대로입니다.
+- 문제가 생기면 `app-debug-v1.4.0-backup.apk`로 되돌리면 됩니다.
+
 ## 프로젝트 구조
 
 ```
